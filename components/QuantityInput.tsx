@@ -3,7 +3,7 @@
 // Name of the component: QuantityInput.tsx
 // Developer: Aleksandar Kuzmanovic
 // Version: 1.0
-// Component call: <QuantityInput quantityCount={quantityCount} setQuantityCount={setQuantityCount} />
+// Component call: <QuantityInput quantityCount={quantityCount} setQuantityCount={setQuantityCount} max={inStock} />
 // Input parameters: QuantityInputProps interface
 // Output: one number input and two buttons
 // *********************
@@ -17,16 +17,32 @@ import { FaMinus } from "react-icons/fa6";
 interface QuantityInputProps {
   quantityCount: number;
   setQuantityCount: React.Dispatch<React.SetStateAction<number>>;
+  max?: number;
 }
 
-const QuantityInput = ({quantityCount, setQuantityCount} : QuantityInputProps) => {
-
+const QuantityInput = ({quantityCount, setQuantityCount, max} : QuantityInputProps) => {
+  const maxQuantity =
+    typeof max === "number" && Number.isFinite(max)
+      ? Math.max(1, Math.floor(max))
+      : undefined;
+  const isPlusDisabled =
+    maxQuantity !== undefined && quantityCount >= maxQuantity;
 
   const handleQuantityChange = (actionName: string): void => {
     if (actionName === "plus") {
-      setQuantityCount(quantityCount + 1);
-    } else if (actionName === "minus" && quantityCount !== 1) {
-      setQuantityCount(quantityCount - 1);
+      if (isPlusDisabled) {
+        return;
+      }
+
+      setQuantityCount((current) => {
+        const nextQuantity = current + 1;
+
+        return maxQuantity !== undefined
+          ? Math.min(nextQuantity, maxQuantity)
+          : nextQuantity;
+      });
+    } else if (actionName === "minus" && quantityCount > 1) {
+      setQuantityCount((current) => Math.max(1, current - 1));
     }
   };
 
@@ -53,7 +69,8 @@ const QuantityInput = ({quantityCount, setQuantityCount} : QuantityInputProps) =
 
         <button
           type="button"
-          className="size-10 leading-10 text-gray-600 transition hover:opacity-75 flex justify-center items-center border"
+          disabled={isPlusDisabled}
+          className="size-10 leading-10 text-gray-600 transition hover:opacity-75 flex justify-center items-center border disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:opacity-50"
           onClick={() => handleQuantityChange("plus")}
         >
           <FaPlus />

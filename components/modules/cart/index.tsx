@@ -4,14 +4,81 @@ import { useProductStore } from "@/app/_zustand/store";
 import toast from "react-hot-toast";
 import Image from "next/image"
 import Link from "next/link";
+import { useEffect } from "react";
 import { FaCheck, FaCircleQuestion, FaClock, FaXmark } from "react-icons/fa6";
 import QuantityInputCart from "@/components/QuantityInputCart";
 import { sanitize } from "@/lib/sanitize";
+import apiClient from "@/lib/api";
 
 export const CartModule = () => {
 
-  const { products, removeFromCart, calculateTotals, total } =
+  const { products, removeFromCart, calculateTotals, total, syncCartStock } =
     useProductStore();
+
+  // Keyed on the sorted product ids so refreshing stock values from the
+  // server does not retrigger the effect through the products array itself.
+  const productIdsKey = products
+    .map((product) => product.id)
+    .sort()
+    .join(",");
+
+  useEffect(() => {
+    const productIds = productIdsKey ? productIdsKey.split(",") : [];
+
+    if (productIds.length === 0) {
+      return;
+    }
+
+    let cancelled = false;
+
+    const refreshStock = async () => {
+      const results = await Promise.all(
+        productIds.map(async (id) => {
+          try {
+            const response = await apiClient.get(`/api/products/${id}`);
+
+            if (!response.ok) {
+              return null;
+            }
+
+            const product = await response.json();
+            const inStock =
+              typeof product?.inStock === "number" &&
+              Number.isFinite(product.inStock)
+                ? Math.max(0, Math.floor(product.inStock))
+                : null;
+
+            return inStock === null ? null : ([id, inStock] as const);
+          } catch {
+            // Ignore individual request failures; the existing snapshot stands.
+            return null;
+          }
+        })
+      );
+
+      if (cancelled) {
+        return;
+      }
+
+      const stockById: Record<string, number> = {};
+
+      results.forEach((result) => {
+        if (result) {
+          stockById[result[0]] = result[1];
+        }
+      });
+
+      if (Object.keys(stockById).length > 0) {
+        syncCartStock(stockById);
+      }
+    };
+
+    refreshStock();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [productIdsKey, syncCartStock]);
 
   const handleRemoveItem = (id: string) => {
     removeFromCart(id);

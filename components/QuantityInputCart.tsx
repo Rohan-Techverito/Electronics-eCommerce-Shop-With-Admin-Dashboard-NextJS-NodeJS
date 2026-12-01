@@ -9,24 +9,35 @@
 // *********************
 
 "use client";
-import { ProductInCart, useProductStore } from "@/app/_zustand/store";
-import React, { useState } from "react";
+import {
+  ProductInCart,
+  normalizeStock,
+  useProductStore,
+} from "@/app/_zustand/store";
+import React from "react";
 import { FaPlus } from "react-icons/fa6";
 import { FaMinus } from "react-icons/fa6";
 
 const QuantityInputCart = ({ product } : { product: ProductInCart }) => {
-  const [quantityCount, setQuantityCount] = useState<number>(product.amount);
   const { updateCartAmount, calculateTotals } = useProductStore();
+  // Read the amount straight from the store so clamping is reflected immediately.
+  const quantityCount = useProductStore(
+    (state) =>
+      state.products.find((item) => item.id === product.id)?.amount ??
+      product.amount
+  );
+  const inStock = normalizeStock(product.inStock);
+  const isPlusDisabled = inStock !== undefined && quantityCount >= inStock;
 
   const handleQuantityChange = (actionName: string): void => {
     if (actionName === "plus") {
-      setQuantityCount(() => quantityCount + 1);
+      if (isPlusDisabled) {
+        return;
+      }
+
       updateCartAmount(product.id, quantityCount + 1);
       calculateTotals();
-
-      
-    } else if (actionName === "minus" && quantityCount !== 1) {
-      setQuantityCount(() => quantityCount - 1);
+    } else if (actionName === "minus" && quantityCount > 1) {
       updateCartAmount(product.id, quantityCount - 1);
       calculateTotals();
     }
@@ -58,12 +69,25 @@ const QuantityInputCart = ({ product } : { product: ProductInCart }) => {
 
         <button
           type="button"
-          className="size-10 leading-10 text-gray-600 transition hover:opacity-75 flex items-center justify-center"
+          disabled={isPlusDisabled}
+          className="size-10 leading-10 text-gray-600 transition hover:opacity-75 flex items-center justify-center disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:opacity-50"
           onClick={() => handleQuantityChange("plus")}
         >
           <FaPlus />
         </button>
       </div>
+
+      {inStock !== undefined && inStock > 0 && quantityCount >= inStock && (
+        <p className="mt-1 text-sm text-amber-600">Only {inStock} left</p>
+      )}
+
+      {inStock !== undefined && quantityCount > inStock && (
+        <p className="mt-1 text-sm text-red-600">
+          {inStock === 0
+            ? "This item is out of stock, please remove it from your cart."
+            : "Your cart contains more than the available stock, please reduce the quantity."}
+        </p>
+      )}
     </div>
   );
 };

@@ -25,8 +25,82 @@ const CheckoutPage = () => {
   });
   
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const { products, total, clearCart } = useProductStore();
+  const [isCheckingStock, setIsCheckingStock] = useState(false);
+  const { products, total, clearCart, syncCartStock } = useProductStore();
   const router = useRouter();
+
+  // Fetches the live stock for every cart line and blocks the order when a line
+  // asks for more units than are currently available.
+  const checkCartStock = async (): Promise<boolean> => {
+    if (products.length === 0) {
+      return true;
+    }
+
+    const stockResults = await Promise.all(
+      products.map(async (product) => {
+        try {
+          const response = await apiClient.get(`/api/products/${product.id}`);
+
+          if (!response.ok) {
+            return { id: product.id, available: 0, missing: true };
+          }
+
+          const productData = await response.json();
+
+          if (!productData || productData.id === undefined) {
+            return { id: product.id, available: 0, missing: true };
+          }
+
+          const available =
+            typeof productData.inStock === "number" &&
+            Number.isFinite(productData.inStock)
+              ? Math.max(0, Math.floor(productData.inStock))
+              : 0;
+
+          return { id: product.id, available, missing: false };
+        } catch {
+          return { id: product.id, available: 0, missing: true };
+        }
+      })
+    );
+
+    const stockById: Record<string, number> = {};
+
+    stockResults.forEach(({ id, available }) => {
+      stockById[id] = available;
+    });
+
+    // Keep the cart UI in sync with the freshly fetched caps.
+    syncCartStock(stockById);
+
+    const offenders = products
+      .map((product) => {
+        const stock = stockResults.find((result) => result.id === product.id);
+
+        return {
+          product,
+          available: stock?.available ?? 0,
+          missing: stock?.missing ?? true,
+        };
+      })
+      .filter(({ product, available }) => product.amount > available);
+
+    if (offenders.length === 0) {
+      return true;
+    }
+
+    offenders.forEach(({ product, available, missing }) => {
+      if (missing || available <= 0) {
+        toast.error(`${product.title} is no longer available`);
+      } else {
+        toast.error(
+          `Only ${available} left of ${product.title}; your cart has ${product.amount}`
+        );
+      }
+    });
+
+    return false;
+  };
 
   // Add validation functions that match server requirements
   const validateForm = () => {
@@ -119,6 +193,23 @@ const CheckoutPage = () => {
 
     if (total <= 0) {
       toast.error("Invalid order total");
+      return;
+    }
+
+    setIsCheckingStock(true);
+
+    let stockIsValid = false;
+
+    try {
+      stockIsValid = await checkCartStock();
+    } catch (error) {
+      console.error("Failed to validate cart stock:", error);
+      toast.error("Could not verify stock availability. Please try again.");
+    } finally {
+      setIsCheckingStock(false);
+    }
+
+    if (!stockIsValid) {
       return;
     }
 
@@ -748,10 +839,14 @@ const CheckoutPage = () => {
               <button
                 type="button"
                 onClick={makePurchase}
-                disabled={isSubmitting}
+                disabled={isSubmitting || isCheckingStock}
                 className="w-full rounded-md border border-transparent bg-blue-500 px-20 py-2 text-lg font-medium text-white shadow-sm hover:bg-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:ring-offset-2 focus:ring-offset-gray-50 sm:order-last disabled:bg-gray-400 disabled:cursor-not-allowed"
               >
-                {isSubmitting ? "Processing Order..." : "Place Order"}
+                {isCheckingStock
+                  ? "Checking stock..."
+                  : isSubmitting
+                  ? "Processing Order..."
+                  : "Place Order"}
               </button>
             </div>
           </div>
