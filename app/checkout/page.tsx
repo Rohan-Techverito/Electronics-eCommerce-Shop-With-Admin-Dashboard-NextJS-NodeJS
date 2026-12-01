@@ -160,7 +160,11 @@ const CheckoutPage = () => {
         city: checkoutForm.city.trim(),
         country: checkoutForm.country.trim(),
         orderNotice: checkoutForm.orderNotice.trim(),
-        userId: userId // Add user ID for notifications
+        userId: userId, // Add user ID for notifications
+        items: products.map((product) => ({
+          productId: product.id,
+          quantity: product.amount,
+        })),
       };
 
       console.log("📋 Order data being sent:", orderData);
@@ -185,8 +189,21 @@ const CheckoutPage = () => {
           console.error("Parsed error data:", errorData);
           
           // Handle different error types
-          if (response.status === 409) {
-            // Duplicate order error
+          if (
+            response.status === 409 &&
+            Array.isArray(errorData.unavailableProducts) &&
+            errorData.unavailableProducts.length > 0
+          ) {
+            // Insufficient stock: tell the shopper which products are missing
+            // and keep the cart intact so they can adjust quantities.
+            errorData.unavailableProducts.forEach((item: any) => {
+              toast.error(
+                `${item.title}: requested ${item.requested}, only ${item.available} available`
+              );
+            });
+            return; // Don't throw, just return to stop execution
+          } else if (response.status === 409) {
+            // Duplicate order or another conflict without per-product details
             toast.error(errorData.details || errorData.error || "Duplicate order detected");
             return; // Don't throw, just return to stop execution
           } else if (errorData.details && Array.isArray(errorData.details)) {
@@ -221,21 +238,7 @@ const CheckoutPage = () => {
         throw new Error("Order ID not received from server");
       }
 
-      console.log("✅ Order ID validation passed, proceeding with product addition...");
-
-      // Add products to order
-      for (let i = 0; i < products.length; i++) {
-        console.log(`🛍️ Adding product ${i + 1}/${products.length}:`, {
-          orderId,
-          productId: products[i].id,
-          quantity: products[i].amount
-        });
-        
-        await addOrderProduct(orderId, products[i].id, products[i].amount);
-        console.log(`✅ Product ${i + 1} added successfully`);
-      }
-
-      console.log(" All products added successfully!");
+      console.log("✅ Order ID validation passed, clearing cart...");
 
       // Clear form and cart
       setCheckoutForm({
@@ -294,41 +297,6 @@ const CheckoutPage = () => {
       }
     } finally {
       setIsSubmitting(false);
-    }
-  };
-
-  const addOrderProduct = async (
-    orderId: string,
-    productId: string,
-    productQuantity: number
-  ) => {
-    try {
-      console.log("️ Adding product to order:", {
-        customerOrderId: orderId,
-        productId,
-        quantity: productQuantity
-      });
-      
-      const response = await apiClient.post("/api/order-product", {
-        customerOrderId: orderId,
-        productId: productId,
-        quantity: productQuantity,
-      });
-
-      console.log("📡 Product order response:", response);
-      
-      if (!response.ok) {
-        const errorText = await response.text();
-        console.error("❌ Product order failed:", response.status, errorText);
-        throw new Error(`Product order failed: ${response.status}`);
-      }
-
-      const data = await response.json();
-      console.log("✅ Product order successful:", data);
-      
-    } catch (error) {
-      console.error("💥 Error creating product order:", error);
-      throw error;
     }
   };
 

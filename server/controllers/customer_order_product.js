@@ -1,6 +1,46 @@
 const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
 const { asyncHandler, AppError } = require("../utills/errorHandler");
+const {
+  StockConflictError,
+  decrementStock,
+  restoreStock,
+} = require("../utills/stock");
+
+function parsePositiveInteger(value) {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value > 0 ? value : null;
+  }
+
+  if (typeof value === 'string' && /^\s*\d+\s*$/.test(value)) {
+    const parsed = Number(value);
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+  }
+
+  return null;
+}
+
+async function buildStockConflictResponse(productId, requestedQuantity) {
+  const product = await prisma.product.findUnique({
+    where: { id: productId },
+    select: { id: true, title: true, inStock: true },
+  });
+
+  const unavailableProducts = [
+    {
+      productId,
+      title: product?.title || productId,
+      requested: requestedQuantity,
+      available: product ? product.inStock : 0,
+    },
+  ];
+
+  return {
+    error: "Insufficient stock",
+    details: `Insufficient stock for: ${unavailableProducts[0].title} (requested ${requestedQuantity}, available ${unavailableProducts[0].available})`,
+    unavailableProducts,
+  };
+}
 
 const createOrderProduct = asyncHandler(async (request, response) => {
   const { customerOrderId, productId, quantity } = request.body;
@@ -12,7 +52,8 @@ const createOrderProduct = asyncHandler(async (request, response) => {
   if (!productId) {
     throw new AppError("Product ID is required", 400);
   }
-  if (!quantity || quantity <= 0) {
+  const parsedQuantity = parsePositiveInteger(quantity);
+  if (parsedQuantity === null) {
     throw new AppError("Valid quantity is required", 400);
   }
 
@@ -34,16 +75,31 @@ const createOrderProduct = asyncHandler(async (request, response) => {
     throw new AppError("Product not found", 404);
   }
 
-  // Create the order product
-  const orderProduct = await prisma.customer_order_product.create({
-    data: {
-      customerOrderId: customerOrderId,
-      productId: productId,
-      quantity: parseInt(quantity)
-    }
-  });
+  try {
+    // Reserve stock and create the line in one transaction so a shortage
+    // leaves no customer_order_product row behind.
+    const orderProduct = await prisma.$transaction(async (tx) => {
+      await decrementStock(tx, [{ productId, quantity: parsedQuantity }]);
 
-  return response.status(201).json(orderProduct);
+      return tx.customer_order_product.create({
+        data: {
+          customerOrderId: customerOrderId,
+          productId: productId,
+          quantity: parsedQuantity
+        }
+      });
+    });
+
+    return response.status(201).json(orderProduct);
+  } catch (error) {
+    if (error instanceof StockConflictError) {
+      return response
+        .status(409)
+        .json(await buildStockConflictResponse(productId, parsedQuantity));
+    }
+
+    throw error;
+  }
 });
 
 const updateProductOrder = asyncHandler(async (request, response) => {
@@ -65,22 +121,70 @@ const updateProductOrder = asyncHandler(async (request, response) => {
   }
 
   // Validate quantity if provided
-  if (quantity !== undefined && quantity <= 0) {
-    throw new AppError("Quantity must be greater than 0", 400);
+  let parsedQuantity = null;
+  if (quantity !== undefined) {
+    parsedQuantity = parsePositiveInteger(quantity);
+    if (parsedQuantity === null) {
+      throw new AppError("Quantity must be greater than 0", 400);
+    }
   }
 
-  const updatedOrder = await prisma.customer_order_product.update({
-    where: {
-      id: existingOrder.id
-    },
-    data: {
-      customerOrderId: customerOrderId || existingOrder.customerOrderId,
-      productId: productId || existingOrder.productId,
-      quantity: quantity !== undefined ? quantity : existingOrder.quantity
-    }
-  });
+  const nextCustomerOrderId = customerOrderId || existingOrder.customerOrderId;
+  const nextProductId = productId
+    ? String(productId).trim()
+    : existingOrder.productId;
+  const nextQuantity =
+    parsedQuantity !== null ? parsedQuantity : existingOrder.quantity;
 
-  return response.json(updatedOrder);
+  let reservationLines = [];
+
+  try {
+    const updatedOrder = await prisma.$transaction(async (tx) => {
+      if (nextProductId === existingOrder.productId) {
+        const delta = nextQuantity - existingOrder.quantity;
+
+        if (delta > 0) {
+          reservationLines = [{ productId: nextProductId, quantity: delta }];
+          await decrementStock(tx, reservationLines);
+        } else if (delta < 0) {
+          await restoreStock(tx, [
+            { productId: nextProductId, quantity: Math.abs(delta) },
+          ]);
+        }
+      } else {
+        // Apply the new reservation first. If it fails the whole transaction
+        // (including the old reservation restore) rolls back.
+        reservationLines = [
+          { productId: nextProductId, quantity: nextQuantity },
+        ];
+        await decrementStock(tx, reservationLines);
+        await restoreStock(tx, [
+          { productId: existingOrder.productId, quantity: existingOrder.quantity },
+        ]);
+      }
+
+      return tx.customer_order_product.update({
+        where: {
+          id: existingOrder.id
+        },
+        data: {
+          customerOrderId: nextCustomerOrderId,
+          productId: nextProductId,
+          quantity: nextQuantity
+        }
+      });
+    });
+
+    return response.json(updatedOrder);
+  } catch (error) {
+    if (error instanceof StockConflictError) {
+      return response
+        .status(409)
+        .json(await buildStockConflictResponse(nextProductId, nextQuantity));
+    }
+
+    throw error;
+  }
 });
 
 const deleteProductOrder = asyncHandler(async (request, response) => {

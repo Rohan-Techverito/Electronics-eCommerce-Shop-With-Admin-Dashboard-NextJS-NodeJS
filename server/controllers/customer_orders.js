@@ -2,6 +2,82 @@ const { PrismaClient } = require("@prisma/client");
 const prisma = new PrismaClient();
 const { validateOrderData, ValidationError } = require('../utills/validation');
 const { createOrderUpdateNotification } = require('../utills/notificationHelpers');
+const {
+  OrderItemValidationError,
+  StockConflictError,
+  isCancelledStatus,
+  parseOrderItems,
+  decrementStock,
+  restoreStock,
+} = require('../utills/stock');
+
+function buildOrderFields(validatedData) {
+  return {
+    name: validatedData.name,
+    lastname: validatedData.lastname,
+    phone: validatedData.phone,
+    email: validatedData.email,
+    company: validatedData.company,
+    adress: validatedData.adress,
+    apartment: validatedData.apartment,
+    postalCode: validatedData.postalCode,
+    status: validatedData.status,
+    city: validatedData.city,
+    country: validatedData.country,
+    orderNotice: validatedData.orderNotice,
+    total: validatedData.total,
+  };
+}
+
+// Build the 409 payload used both for the pre-check (messaging only) and for a
+// real transaction conflict. When `onlyProductIds` is provided we report every
+// affected line, otherwise only lines whose stock is currently too low.
+function buildUnavailableProducts(lines, products, onlyProductIds = null) {
+  const productsById = new Map(products.map((product) => [product.id, product]));
+  const unavailable = [];
+
+  for (const line of lines || []) {
+    if (onlyProductIds && !onlyProductIds.includes(line.productId)) continue;
+
+    const product = productsById.get(line.productId);
+    if (!product) {
+      if (onlyProductIds) {
+        unavailable.push({
+          productId: line.productId,
+          title: line.productId,
+          requested: line.quantity,
+          available: 0,
+        });
+      }
+      continue;
+    }
+    if (!onlyProductIds && product.inStock >= line.quantity) continue;
+
+    unavailable.push({
+      productId: line.productId,
+      title: product.title || line.productId,
+      requested: line.quantity,
+      available: Number.isInteger(product.inStock) ? product.inStock : 0,
+    });
+  }
+
+  return unavailable;
+}
+
+function buildStockConflictPayload(unavailableProducts) {
+  const details = `Insufficient stock for: ${unavailableProducts
+    .map(
+      (item) =>
+        `${item.title} (requested ${item.requested}, available ${item.available})`
+    )
+    .join(', ')}`;
+
+  return {
+    error: 'Insufficient stock',
+    details,
+    unavailableProducts,
+  };
+}
 
 async function createCustomerOrder(request, response) {
   try {
@@ -61,26 +137,104 @@ async function createCustomerOrder(request, response) {
       });
     }
 
+    // Normalize order lines. `null` means the request did not include any item
+    // field at all, so keep the legacy order-only creation path untouched.
+    let lines;
+    try {
+      lines = parseOrderItems(request.body);
+    } catch (error) {
+      if (error instanceof OrderItemValidationError) {
+        console.log("❌ Invalid order items:", error.message);
+        return response.status(400).json({
+          error: "Validation failed",
+          details: [{ field: error.field, message: error.message }]
+        });
+      }
+
+      throw error;
+    }
+
     console.log("Creating order in database...");
-    // Create the order with validated data
-    const corder = await prisma.customer_order.create({
-      data: {
-        name: validatedData.name,
-        lastname: validatedData.lastname,
-        phone: validatedData.phone,
-        email: validatedData.email,
-        company: validatedData.company,
-        adress: validatedData.adress,
-        apartment: validatedData.apartment,
-        postalCode: validatedData.postalCode,
-        status: validatedData.status,
-        city: validatedData.city,
-        country: validatedData.country,
-        orderNotice: validatedData.orderNotice,
-        total: validatedData.total,
-        dateTime: new Date()
-      },
-    });
+    let corder;
+
+    if (lines === null) {
+      corder = await prisma.customer_order.create({
+        data: {
+          ...buildOrderFields(validatedData),
+          dateTime: new Date(),
+        },
+      });
+    } else {
+      const productIds = lines.map((line) => line.productId);
+      const products = await prisma.product.findMany({
+        where: { id: { in: productIds } },
+        select: { id: true, title: true, inStock: true },
+      });
+
+      const knownProductIds = new Set(products.map((product) => product.id));
+      const unknownProductIds = productIds.filter(
+        (productId) => !knownProductIds.has(productId)
+      );
+
+      if (unknownProductIds.length > 0) {
+        console.log("❌ Unknown product(s) in order:", unknownProductIds);
+        return response.status(400).json({
+          error: "Validation failed",
+          details: unknownProductIds.map((productId) => ({
+            field: 'items',
+            message: `Unknown product: ${productId}`,
+          })),
+        });
+      }
+
+      // Early 409 with friendly product names. The authoritative check is the
+      // conditional update inside the transaction below.
+      const unavailable = buildUnavailableProducts(lines, products);
+      if (unavailable.length > 0) {
+        console.log("❌ Insufficient stock (pre-check):", unavailable);
+        return response.status(409).json(buildStockConflictPayload(unavailable));
+      }
+
+      try {
+        corder = await prisma.$transaction(async (tx) => {
+          await decrementStock(tx, lines);
+
+          return tx.customer_order.create({
+            data: {
+              ...buildOrderFields(validatedData),
+              dateTime: new Date(),
+              products: {
+                create: lines.map((line) => ({
+                  product: { connect: { id: line.productId } },
+                  quantity: line.quantity,
+                })),
+              },
+            },
+          });
+        });
+      } catch (error) {
+        if (error instanceof StockConflictError) {
+          console.log("❌ Insufficient stock (transaction):", error.productIds);
+          const conflictedProducts = await prisma.product.findMany({
+            where: { id: { in: error.productIds } },
+            select: { id: true, title: true, inStock: true },
+          });
+          const conflictedLines = lines.filter((line) =>
+            error.productIds.includes(line.productId)
+          );
+          const conflictedUnavailable = buildUnavailableProducts(
+            conflictedLines,
+            conflictedProducts,
+            error.productIds
+          );
+          return response
+            .status(409)
+            .json(buildStockConflictPayload(conflictedUnavailable));
+        }
+
+        throw error;
+      }
+    }
 
     console.log("✅ Order created successfully:", corder);
     console.log("Order ID:", corder.id);
@@ -213,26 +367,99 @@ async function updateCustomerOrder(request, response) {
       });
     }
 
-    const updatedOrder = await prisma.customer_order.update({
-      where: {
-        id: existingOrder.id,
-      },
-      data: {
-        name: validatedData.name,
-        lastname: validatedData.lastname,
-        phone: validatedData.phone,
-        email: validatedData.email,
-        company: validatedData.company,
-        adress: validatedData.adress,
-        apartment: validatedData.apartment,
-        postalCode: validatedData.postalCode,
-        status: validatedData.status,
-        city: validatedData.city,
-        country: validatedData.country,
-        orderNotice: validatedData.orderNotice,
-        total: validatedData.total,
-      },
-    });
+    let updatedOrder;
+
+    if (isCancelledStatus(validatedData.status)) {
+      // Cancelling restores stock exactly once. The status predicate on the
+      // UPDATE acts as a row lock/guard, so a repeat or concurrent cancel sees
+      // count === 0 and becomes a no-op.
+      updatedOrder = await prisma.$transaction(async (tx) => {
+        const guard = await tx.customer_order.updateMany({
+          where: {
+            id: existingOrder.id,
+            status: { notIn: ['cancelled', 'canceled'] },
+          },
+          data: buildOrderFields(validatedData),
+        });
+
+        if (guard.count === 0) {
+          return tx.customer_order.findUnique({ where: { id: existingOrder.id } });
+        }
+
+        const lines = await tx.customer_order_product.findMany({
+          where: { customerOrderId: existingOrder.id },
+          select: { productId: true, quantity: true },
+        });
+
+        await restoreStock(tx, lines);
+
+        return tx.customer_order.findUnique({ where: { id: existingOrder.id } });
+      });
+    } else if (isCancelledStatus(existingOrder.status)) {
+      // Moving an order out of cancelled re-reserves its stock in the same
+      // transaction. A missing reservation rolls the status change back.
+      let reservationLines = [];
+
+      try {
+        updatedOrder = await prisma.$transaction(async (tx) => {
+          reservationLines = await tx.customer_order_product.findMany({
+            where: { customerOrderId: existingOrder.id },
+            select: { productId: true, quantity: true },
+          });
+
+          const guard = await tx.customer_order.updateMany({
+            where: {
+              id: existingOrder.id,
+              status: { in: ['cancelled', 'canceled'] },
+            },
+            data: buildOrderFields(validatedData),
+          });
+
+          if (guard.count === 0) {
+            return tx.customer_order.findUnique({ where: { id: existingOrder.id } });
+          }
+
+          await decrementStock(tx, reservationLines);
+
+          return tx.customer_order.findUnique({ where: { id: existingOrder.id } });
+        });
+      } catch (error) {
+        if (error instanceof StockConflictError) {
+          console.log("❌ Insufficient stock re-reserving order:", error.productIds);
+          const conflictedProducts = await prisma.product.findMany({
+            where: { id: { in: error.productIds } },
+            select: { id: true, title: true, inStock: true },
+          });
+          const conflictedLines = reservationLines.filter((line) =>
+            error.productIds.includes(line.productId)
+          );
+          const unavailableProducts = buildUnavailableProducts(
+            conflictedLines,
+            conflictedProducts,
+            error.productIds
+          );
+          return response
+            .status(409)
+            .json(buildStockConflictPayload(unavailableProducts));
+        }
+
+        throw error;
+      }
+    } else {
+      updatedOrder = await prisma.customer_order.update({
+        where: {
+          id: existingOrder.id,
+        },
+        data: buildOrderFields(validatedData),
+      });
+    }
+
+    if (!updatedOrder) {
+      return response.status(404).json({
+        error: "Order not found",
+        details: "The specified order does not exist"
+      });
+    }
 
     // Create notification for status update if status changed
     if (existingOrder.status !== validatedData.status) {
