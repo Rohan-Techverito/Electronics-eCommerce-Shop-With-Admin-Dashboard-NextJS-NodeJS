@@ -3,6 +3,94 @@ const prisma = new PrismaClient();
 const { validateOrderData, ValidationError } = require('../utills/validation');
 const { createOrderUpdateNotification } = require('../utills/notificationHelpers');
 
+// Mirrors the statuses accepted by server/utills/validation.js
+const ORDER_STATUSES = ['pending', 'processing', 'shipped', 'delivered', 'cancelled'];
+
+class OrderListQueryError extends Error {
+  constructor(field, message) {
+    super(message);
+    this.name = 'OrderListQueryError';
+    this.field = field;
+    this.details = [{ field, message }];
+  }
+}
+
+function parseOrderListInteger(rawValue, field, defaultValue, min, max) {
+  if (rawValue === undefined || (typeof rawValue === 'string' && rawValue.trim() === '')) {
+    return defaultValue;
+  }
+
+  const value = Number(rawValue);
+  const isValid =
+    Number.isSafeInteger(value) &&
+    value >= min &&
+    (max === undefined || value <= max);
+
+  if (!isValid) {
+    const expectedRange = max === undefined
+      ? `an integer greater than or equal to ${min}`
+      : `an integer between ${min} and ${max}`;
+    throw new OrderListQueryError(field, `${field} must be ${expectedRange}`);
+  }
+
+  return value;
+}
+
+function parseOrderListQuery(query) {
+  const source = query && typeof query === 'object' ? query : {};
+
+  const readString = (key) => {
+    const value = source[key];
+    if (value === undefined) {
+      return undefined;
+    }
+    if (typeof value !== 'string') {
+      throw new OrderListQueryError(key, `${key} must be a single string value`);
+    }
+    return value;
+  };
+
+  const rawSearch = readString('search');
+  const rawStatus = readString('status');
+  const rawPage = readString('page');
+  const rawPageSize = readString('pageSize');
+
+  const search = rawSearch === undefined ? '' : rawSearch.trim();
+
+  let status = null;
+  if (rawStatus !== undefined && rawStatus !== '') {
+    if (!ORDER_STATUSES.includes(rawStatus)) {
+      throw new OrderListQueryError(
+        'status',
+        `Invalid status. Allowed values: ${ORDER_STATUSES.join(', ')}`
+      );
+    }
+    status = rawStatus;
+  }
+
+  return {
+    search,
+    status,
+    page: parseOrderListInteger(rawPage, 'page', 1, 1),
+    pageSize: parseOrderListInteger(rawPageSize, 'pageSize', 20, 1, 100),
+  };
+}
+
+function validateOrderListQuery(request, response, next) {
+  try {
+    request.orderListQuery = parseOrderListQuery(request.query);
+    return next();
+  } catch (error) {
+    if (error instanceof OrderListQueryError) {
+      return response.status(400).json({
+        error: 'Invalid query parameters',
+        details: error.details,
+      });
+    }
+    return next(error);
+  }
+}
+
 async function createCustomerOrder(request, response) {
   try {
     console.log("=== ORDER CREATION REQUEST ===");
@@ -365,38 +453,55 @@ async function getCustomerOrder(request, response) {
 
 async function getAllOrders(request, response) {
   try {
-    // Add pagination and filtering for better performance
-    const page = parseInt(request.query.page) || 1;
-    const limit = parseInt(request.query.limit) || 50;
-    const offset = (page - 1) * limit;
-    
-    // Validate pagination parameters
-    if (page < 1 || limit < 1 || limit > 100) {
-      return response.status(400).json({
-        error: "Invalid pagination parameters",
-        details: "Page must be >= 1, limit must be between 1 and 100"
-      });
+    // Allow direct controller calls (without the route middleware) to work too.
+    let orderListQuery = request.orderListQuery;
+    if (!orderListQuery) {
+      try {
+        orderListQuery = parseOrderListQuery(request.query || {});
+      } catch (error) {
+        if (error instanceof OrderListQueryError) {
+          return response.status(400).json({
+            error: 'Invalid query parameters',
+            details: error.details,
+          });
+        }
+        throw error;
+      }
     }
 
-    const [orders, totalCount] = await Promise.all([
+    const { search, status, page, pageSize } = orderListQuery;
+
+    const where = {};
+    if (search) {
+      // No "mode: insensitive" here: this datasource is MySQL, whose string
+      // columns use a case-insensitive collation by default.
+      where.OR = [
+        { id: { contains: search } },
+        { name: { contains: search } },
+        { lastname: { contains: search } },
+        { email: { contains: search } },
+      ];
+    }
+    if (status) {
+      where.status = status;
+    }
+
+    const [orders, total] = await Promise.all([
       prisma.customer_order.findMany({
-        skip: offset,
-        take: limit,
-        orderBy: {
-          dateTime: 'desc'
-        }
+        where,
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+        orderBy: [{ dateTime: 'desc' }, { id: 'desc' }],
       }),
-      prisma.customer_order.count()
+      prisma.customer_order.count({ where }),
     ]);
 
     return response.json({
       orders,
-      pagination: {
-        page,
-        limit,
-        total: totalCount,
-        totalPages: Math.ceil(totalCount / limit)
-      }
+      total,
+      page,
+      pageSize,
+      totalPages: Math.ceil(total / pageSize),
     });
   } catch (error) {
     console.error("Error fetching orders:", error);
@@ -413,4 +518,5 @@ module.exports = {
   deleteCustomerOrder,
   getCustomerOrder,
   getAllOrders,
+  validateOrderListQuery,
 };

@@ -7,11 +7,12 @@ const {
     createCustomerOrder,
     updateCustomerOrder,
     deleteCustomerOrder,
-    getAllOrders 
+    getAllOrders,
+    validateOrderListQuery
   } = require('../controllers/customer_orders');
 
   router.route('/')
-  .get(getAllOrders)
+  .get(validateOrderListQuery, getAllOrders)
   .post(createCustomerOrder);
 
   router.route('/:id')
