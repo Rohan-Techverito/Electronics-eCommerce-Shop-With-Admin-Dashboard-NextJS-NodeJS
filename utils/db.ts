@@ -1,17 +1,11 @@
 import { PrismaClient } from "@prisma/client"; 
 
 const prismaClientSingleton = () => {
-    // Validate that DATABASE_URL is present
-    if (!process.env.DATABASE_URL) {
-        throw new Error('DATABASE_URL environment variable is required');
-    }
-
-    // Parse DATABASE_URL to check SSL configuration
     const databaseUrl = process.env.DATABASE_URL;
-    const url = new URL(databaseUrl);
-    
-    // Log SSL configuration for debugging
-    if (process.env.NODE_ENV === "development") {
+
+    // Log SSL configuration for debugging; a missing URL is reported by Prisma on first query.
+    if (databaseUrl && process.env.NODE_ENV === "development") {
+        const url = new URL(databaseUrl);
         console.log(` Database connection: ${url.protocol}//${url.hostname}:${url.port || '3306'}`);
         console.log(`🔒 SSL Mode: ${url.searchParams.get('sslmode') || 'not specified'}`);
     }
