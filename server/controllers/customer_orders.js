@@ -2,6 +2,36 @@ const { PrismaClient } = require("@prisma/client");
 const prisma = new PrismaClient();
 const { validateOrderData, ValidationError } = require('../utills/validation');
 const { createOrderUpdateNotification } = require('../utills/notificationHelpers');
+const {
+  StockConflictError,
+  normalizeLineItems,
+  reserveStock,
+  releaseStock,
+  withTransactionRetry,
+} = require('../utills/inventory');
+
+const TRANSACTION_OPTIONS = { timeout: 10000, maxWait: 10000 };
+
+function sendStockConflict(response, error) {
+  const unavailableProducts = (error.unavailableProducts || []).map((product) => ({
+    productId: product.productId,
+    title: product.title,
+    requested: product.requested,
+    available: product.available,
+  }));
+
+  const details = unavailableProducts.length > 0
+    ? `Insufficient stock for: ${unavailableProducts
+        .map((product) => `${product.title} (requested ${product.requested}, available ${product.available})`)
+        .join('; ')}`
+    : 'Insufficient stock for one or more products';
+
+  return response.status(409).json({
+    error: 'Insufficient stock',
+    details,
+    unavailableProducts,
+  });
+}
 
 async function createCustomerOrder(request, response) {
   try {
@@ -61,26 +91,72 @@ async function createCustomerOrder(request, response) {
       });
     }
 
+    // Normalize order lines from any supported payload shape. Orders without
+    // lines are still accepted for backward compatibility.
+    let lineItems;
+    try {
+      const rawItems = request.body.items !== undefined
+        ? request.body.items
+        : request.body.products !== undefined
+          ? request.body.products
+          : request.body.orderItems !== undefined
+            ? request.body.orderItems
+            : request.body.cart;
+
+      if (rawItems !== undefined && rawItems !== null && !Array.isArray(rawItems)) {
+        return response.status(400).json({
+          error: "Validation failed",
+          details: [{ field: 'items', message: 'Order items must be an array' }]
+        });
+      }
+
+      lineItems = normalizeLineItems(rawItems || []);
+    } catch (lineItemError) {
+      return response.status(400).json({
+        error: "Validation failed",
+        details: [{ field: 'items', message: lineItemError.message }]
+      });
+    }
+
     console.log("Creating order in database...");
-    // Create the order with validated data
-    const corder = await prisma.customer_order.create({
-      data: {
-        name: validatedData.name,
-        lastname: validatedData.lastname,
-        phone: validatedData.phone,
-        email: validatedData.email,
-        company: validatedData.company,
-        adress: validatedData.adress,
-        apartment: validatedData.apartment,
-        postalCode: validatedData.postalCode,
-        status: validatedData.status,
-        city: validatedData.city,
-        country: validatedData.country,
-        orderNotice: validatedData.orderNotice,
-        total: validatedData.total,
-        dateTime: new Date()
-      },
-    });
+    // Create the order and its line items, reserving stock in the same
+    // transaction so an insufficient-stock error rolls everything back.
+    const orderData = {
+      name: validatedData.name,
+      lastname: validatedData.lastname,
+      phone: validatedData.phone,
+      email: validatedData.email,
+      company: validatedData.company,
+      adress: validatedData.adress,
+      apartment: validatedData.apartment,
+      postalCode: validatedData.postalCode,
+      status: validatedData.status,
+      city: validatedData.city,
+      country: validatedData.country,
+      orderNotice: validatedData.orderNotice,
+      total: validatedData.total,
+      dateTime: new Date()
+    };
+
+    if (lineItems.length > 0) {
+      orderData.products = {
+        create: lineItems.map((line) => ({
+          productId: line.productId,
+          quantity: line.quantity
+        }))
+      };
+    }
+
+    const corder = await withTransactionRetry(
+      () => prisma.$transaction(async (tx) => {
+        if (lineItems.length > 0) {
+          await reserveStock(tx, lineItems);
+        }
+
+        return tx.customer_order.create({ data: orderData });
+      }, TRANSACTION_OPTIONS),
+      { maxAttempts: 3 }
+    );
 
     console.log("✅ Order created successfully:", corder);
     console.log("Order ID:", corder.id);
@@ -143,6 +219,17 @@ async function createCustomerOrder(request, response) {
 
   } catch (error) {
     console.error("❌ Error creating order:", error);
+
+    if (error instanceof StockConflictError) {
+      return sendStockConflict(response, error);
+    }
+
+    if (error.code === 'P2034') {
+      return response.status(409).json({
+        error: "Order conflict",
+        details: "The order could not be completed because of a concurrent update. Please try again."
+      });
+    }
     
     // Handle specific Prisma errors
     if (error.code === 'P2002') {
@@ -188,67 +275,121 @@ async function updateCustomerOrder(request, response) {
       });
     }
 
-    // Server-side validation for update data
-    const validation = validateOrderData(request.body);
-    
-    if (!validation.isValid) {
-      return response.status(400).json({
-        error: "Validation failed",
-        details: validation.errors
-      });
-    }
+    const result = await withTransactionRetry(
+      () => prisma.$transaction(async (tx) => {
+        const existingOrder = await tx.customer_order.findUnique({
+          where: { id },
+          include: { products: true },
+        });
 
-    const validatedData = validation.validatedData;
+        if (!existingOrder) {
+          const notFoundError = new Error('Order not found');
+          notFoundError.statusCode = 404;
+          throw notFoundError;
+        }
 
-    const existingOrder = await prisma.customer_order.findUnique({
-      where: {
-        id: id,
-      },
-    });
+        // Merge persisted fields under the request body so status-only
+        // payloads remain valid while unknown or invalid values are rejected.
+        const validation = validateOrderData({ ...existingOrder, ...request.body });
 
-    if (!existingOrder) {
-      return response.status(404).json({ 
-        error: "Order not found",
-        details: "The specified order does not exist"
-      });
-    }
+        if (!validation.isValid) {
+          const validationError = new Error('Validation failed');
+          validationError.statusCode = 400;
+          validationError.validationErrors = validation.errors;
+          throw validationError;
+        }
 
-    const updatedOrder = await prisma.customer_order.update({
-      where: {
-        id: existingOrder.id,
-      },
-      data: {
-        name: validatedData.name,
-        lastname: validatedData.lastname,
-        phone: validatedData.phone,
-        email: validatedData.email,
-        company: validatedData.company,
-        adress: validatedData.adress,
-        apartment: validatedData.apartment,
-        postalCode: validatedData.postalCode,
-        status: validatedData.status,
-        city: validatedData.city,
-        country: validatedData.country,
-        orderNotice: validatedData.orderNotice,
-        total: validatedData.total,
-      },
-    });
+        const validatedData = validation.validatedData;
+        const previousStatus = existingOrder.status;
+        const nextStatus = validatedData.status;
 
-    // Create notification for status update if status changed
-    if (existingOrder.status !== validatedData.status) {
+        const orderFields = {
+          name: validatedData.name,
+          lastname: validatedData.lastname,
+          phone: validatedData.phone,
+          email: validatedData.email,
+          company: validatedData.company,
+          adress: validatedData.adress,
+          apartment: validatedData.apartment,
+          postalCode: validatedData.postalCode,
+          status: validatedData.status,
+          city: validatedData.city,
+          country: validatedData.country,
+          orderNotice: validatedData.orderNotice,
+          total: validatedData.total,
+        };
+
+        const lineItems = normalizeLineItems(
+          existingOrder.products.map((line) => ({
+            productId: line.productId,
+            quantity: line.quantity,
+          }))
+        );
+
+        const isCancelling = nextStatus === 'cancelled' && previousStatus !== 'cancelled';
+        const isReactivating = previousStatus === 'cancelled' && nextStatus !== 'cancelled';
+        let updatedOrder;
+
+        if (isCancelling) {
+          // The conditional status change makes restoration idempotent: only
+          // the request that flips the order out of an active state releases
+          // stock, so concurrent cancellations cannot double-restore it.
+          const cancelled = await tx.customer_order.updateMany({
+            where: {
+              id,
+              status: { not: 'cancelled' },
+            },
+            data: { ...orderFields, status: 'cancelled' },
+          });
+
+          if (cancelled.count === 1) {
+            await releaseStock(tx, lineItems);
+            updatedOrder = await tx.customer_order.findUnique({ where: { id } });
+          } else {
+            // Another request already cancelled the order. Apply the remaining
+            // field edits without touching stock again.
+            updatedOrder = await tx.customer_order.update({
+              where: { id },
+              data: orderFields,
+            });
+          }
+        } else if (isReactivating) {
+          // Re-reserve before flipping the status. Insufficient stock throws
+          // and rolls the whole transaction back, leaving the order cancelled.
+          await reserveStock(tx, lineItems);
+          updatedOrder = await tx.customer_order.update({
+            where: { id },
+            data: orderFields,
+          });
+        } else {
+          updatedOrder = await tx.customer_order.update({
+            where: { id },
+            data: orderFields,
+          });
+        }
+
+        return { updatedOrder, previousStatus, nextStatus };
+      }, TRANSACTION_OPTIONS),
+      { maxAttempts: 3 }
+    );
+
+    const { updatedOrder, previousStatus, nextStatus } = result;
+
+    // Create notification for status update if status changed, after commit.
+    if (previousStatus !== nextStatus) {
       try {
         const user = await prisma.user.findUnique({
-          where: { email: validatedData.email }
+          where: { email: updatedOrder.email }
         });
         
         if (user) {
           await createOrderUpdateNotification(
             user.id,
-            validatedData.status,
+            nextStatus,
             updatedOrder.id,
-            validatedData.total
+            updatedOrder.total
           );
-          console.log(`📧 Status update notification sent to user: ${user.email} - Status: ${validatedData.status}`);
+          console.log(`📧 Status update notification sent to user: ${user.email} - Status: ${nextStatus}`);
         }
       } catch (notificationError) {
         console.error('❌ Failed to create status update notification:', notificationError);
@@ -260,6 +401,31 @@ async function updateCustomerOrder(request, response) {
     return response.status(200).json(updatedOrder);
   } catch (error) {
     console.error("Error updating order:", error);
+
+    if (error instanceof StockConflictError) {
+      return sendStockConflict(response, error);
+    }
+
+    if (error.code === 'P2034') {
+      return response.status(409).json({
+        error: "Order conflict",
+        details: "The order could not be updated because of a concurrent update."
+      });
+    }
+
+    if (error.statusCode === 404) {
+      return response.status(404).json({
+        error: "Order not found",
+        details: "The specified order does not exist"
+      });
+    }
+
+    if (error.statusCode === 400 && error.validationErrors) {
+      return response.status(400).json({
+        error: "Validation failed",
+        details: error.validationErrors
+      });
+    }
     
     if (error.code === 'P2025') {
       return response.status(404).json({ 
