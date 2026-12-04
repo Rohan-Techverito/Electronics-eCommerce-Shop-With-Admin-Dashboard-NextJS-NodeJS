@@ -21,14 +21,29 @@ const AddToCartSingleProductBtn = ({ product, quantityCount } : SingleProductBtn
   const { addToCart, calculateTotals } = useProductStore();
 
   const handleAddToCart = () => {
+    // A product without stock can never be added to the cart
+    if (product.inStock <= 0) {
+      toast.error("This product is currently out of stock");
+      return;
+    }
+
     addToCart({
       id: product?.id.toString(),
       title: product?.title,
       price: product?.price,
       image: product?.mainImage,
-      amount: quantityCount
+      amount: quantityCount,
+      inStock: product.inStock,
     });
     calculateTotals();
+
+    // The store clamps the quantity to the available stock, so tell the shopper
+    // why they got less than they asked for
+    if (quantityCount > product.inStock) {
+      toast.error(`Only ${product.inStock} available - cart updated to ${product.inStock}`);
+      return;
+    }
+
     toast.success("Product added to the cart");
   };
   return (

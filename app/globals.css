@@ -7,6 +7,21 @@
     --range-shdw: #3B82F6;
 }
 
+/* Shown on the single product page when the product has no stock left */
+.out-of-stock-notice{
+    font-size: 1.125rem;
+    font-weight: 500;
+    color: #DC2626;
+}
+
+/* Shown on a cart line once its quantity has reached the available stock */
+.stock-cap-notice{
+    margin-top: 0.5rem;
+    font-size: 0.875rem;
+    font-weight: 500;
+    color: #B45309;
+}
+
 .checkbox:checked, .checkbox[checked="true"], .checkbox[aria-checked="true"] {
     background-repeat: no-repeat;
     animation: checkmark var(--animation-input, 0.2s) ease-out;

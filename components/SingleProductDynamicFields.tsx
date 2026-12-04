@@ -16,11 +16,22 @@ import BuyNowSingleProductBtn from "./BuyNowSingleProductBtn";
 
 const SingleProductDynamicFields = ({ product }: { product: Product }) => {
   const [quantityCount, setQuantityCount] = useState<number>(1);
+  const inStock = product?.inStock ?? 0;
+
+  if (inStock <= 0) {
+    return (
+      <p className="out-of-stock-notice" role="status">
+        This product is currently out of stock
+      </p>
+    );
+  }
+
   return (
     <>
       <QuantityInput
         quantityCount={quantityCount}
         setQuantityCount={setQuantityCount}
+        max={product.inStock}
       />
       {Boolean(product.inStock) && (
         <div className="flex gap-x-5 max-[500px]:flex-col max-[500px]:items-center max-[500px]:gap-y-1">
