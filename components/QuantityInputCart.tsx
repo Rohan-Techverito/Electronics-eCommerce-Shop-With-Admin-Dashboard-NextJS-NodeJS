@@ -10,23 +10,29 @@
 
 "use client";
 import { ProductInCart, useProductStore } from "@/app/_zustand/store";
-import React, { useState } from "react";
+import React from "react";
 import { FaPlus } from "react-icons/fa6";
 import { FaMinus } from "react-icons/fa6";
 
 const QuantityInputCart = ({ product } : { product: ProductInCart }) => {
-  const [quantityCount, setQuantityCount] = useState<number>(product.amount);
   const { updateCartAmount, calculateTotals } = useProductStore();
+
+  // The store is the single source of truth for the amount, so the value shown
+  // here can never diverge from it after the store clamps to the stock cap
+  const quantityCount = product.amount;
+  const isAtCap =
+    typeof product.inStock === "number" && quantityCount >= product.inStock;
 
   const handleQuantityChange = (actionName: string): void => {
     if (actionName === "plus") {
-      setQuantityCount(() => quantityCount + 1);
+      if (isAtCap) {
+        return;
+      }
       updateCartAmount(product.id, quantityCount + 1);
       calculateTotals();
 
       
     } else if (actionName === "minus" && quantityCount !== 1) {
-      setQuantityCount(() => quantityCount - 1);
       updateCartAmount(product.id, quantityCount - 1);
       calculateTotals();
     }
@@ -58,12 +64,17 @@ const QuantityInputCart = ({ product } : { product: ProductInCart }) => {
 
         <button
           type="button"
-          className="size-10 leading-10 text-gray-600 transition hover:opacity-75 flex items-center justify-center"
+          className="size-10 leading-10 text-gray-600 transition hover:opacity-75 flex items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:opacity-40"
           onClick={() => handleQuantityChange("plus")}
+          disabled={isAtCap}
         >
           <FaPlus />
         </button>
       </div>
+
+      {isAtCap && (
+        <p className="stock-cap-notice">Only {product.inStock} left</p>
+      )}
     </div>
   );
 };

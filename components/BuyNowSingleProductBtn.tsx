@@ -22,12 +22,19 @@ const BuyNowSingleProductBtn = ({
   const { addToCart, calculateTotals } = useProductStore();
 
   const handleAddToCart = () => {
+    // A product without stock can never be added to the cart
+    if (product.inStock <= 0) {
+      toast.error("This product is currently out of stock");
+      return;
+    }
+
     addToCart({
       id: product?.id.toString(),
       title: product?.title,
       price: product?.price,
       image: product?.mainImage,
       amount: quantityCount,
+      inStock: product.inStock,
     });
     calculateTotals();
     toast.success("Product added to the cart");

@@ -7,6 +7,7 @@ import { useSession } from "next-auth/react";
 import toast from "react-hot-toast";
 import { useRouter } from "next/navigation";
 import apiClient from "@/lib/api";
+import { fetchStockLevels } from "@/lib/stock";
 
 const CheckoutPage = () => {
   const { data: session } = useSession();
@@ -25,7 +26,7 @@ const CheckoutPage = () => {
   });
   
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const { products, total, clearCart } = useProductStore();
+  const { products, total, clearCart, setCartItemStock } = useProductStore();
   const router = useRouter();
 
   // Add validation functions that match server requirements
@@ -87,6 +88,45 @@ const CheckoutPage = () => {
     return errors;
   };
 
+  // Reads the current stock of every cart line in a single request.
+  // Returns only the lines that ask for more than there is, and throws when the
+  // stock read itself fails so the caller can refuse to order blind.
+  const validateStock = async (): Promise<
+    Array<{ id: string; title: string; inStock: number; amount: number }>
+  > => {
+    const stockLevels = await fetchStockLevels(
+      products.map((product) => product.id)
+    );
+
+    const exceedingLines: Array<{
+      id: string;
+      title: string;
+      inStock: number;
+      amount: number;
+    }> = [];
+
+    products.forEach((product) => {
+      const inStock = stockLevels[product.id];
+
+      // A line whose product the server does not know is not blocked; only a
+      // line that is known to exceed the current stock is
+      if (typeof inStock !== "number") {
+        return;
+      }
+
+      if (product.amount > inStock) {
+        exceedingLines.push({
+          id: product.id,
+          title: product.title,
+          inStock: inStock,
+          amount: product.amount,
+        });
+      }
+    });
+
+    return exceedingLines;
+  };
+
   const makePurchase = async () => {
     // Client-side validation first
     const validationErrors = validateForm();
@@ -119,6 +159,31 @@ const CheckoutPage = () => {
 
     if (total <= 0) {
       toast.error("Invalid order total");
+      return;
+    }
+
+    // Check the cart against current stock before anything is submitted
+    let exceedingLines: Awaited<ReturnType<typeof validateStock>> = [];
+
+    try {
+      exceedingLines = await validateStock();
+    } catch (stockError) {
+      console.error("⚠️  Could not verify stock levels:", stockError);
+      toast.error(
+        "We could not verify the stock of your cart. Please try again."
+      );
+      return;
+    }
+
+    if (exceedingLines.length > 0) {
+      exceedingLines.forEach((line) => {
+        toast.error(
+          `Only ${line.inStock} of ${line.title} left - you have ${line.amount} in your cart`
+        );
+        // Overwrite the line's cap with the freshly read stock so the cart
+        // shows the current limit
+        setCartItemStock(line.id, line.inStock);
+      });
       return;
     }
 
