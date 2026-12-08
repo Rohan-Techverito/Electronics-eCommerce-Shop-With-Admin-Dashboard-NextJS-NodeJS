@@ -4,7 +4,8 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node --test tests/unit/",
+    "test:integration": "node tests/test-order-stock.js",
     "start": "node app.js",
     "logs": "node view-logs.js",
     "logs:access": "node view-logs.js access",
