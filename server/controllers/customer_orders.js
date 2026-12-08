@@ -2,6 +2,13 @@ const { PrismaClient } = require("@prisma/client");
 const prisma = new PrismaClient();
 const { validateOrderData, ValidationError } = require('../utills/validation');
 const { createOrderUpdateNotification } = require('../utills/notificationHelpers');
+const {
+  parseRequestItems,
+  normalizeOrderItems,
+  assertAndDecrementStock,
+  restoreStock,
+  InsufficientStockError,
+} = require('../services/inventoryService');
 
 async function createCustomerOrder(request, response) {
   try {
@@ -41,6 +48,22 @@ async function createCustomerOrder(request, response) {
       });
     }
 
+    // Optional inline order items. When present, the order rows and the stock decrement are
+    // written inside the same transaction so an order is either accepted completely or not at all.
+    let orderItems = null;
+    if (request.body.items !== undefined && request.body.items !== null) {
+      const parsedItems = parseRequestItems(request.body.items);
+      if (parsedItems.errors) {
+        console.log("❌ Invalid order items:", parsedItems.errors);
+        return response.status(400).json({
+          error: "Validation failed",
+          details: parsedItems.errors
+        });
+      }
+      orderItems = normalizeOrderItems(parsedItems.items);
+      console.log("✅ Validated order items:", orderItems);
+    }
+
     // Check for duplicate orders (same email and total within last 1 minute) - less strict
     const oneMinuteAgo = new Date(Date.now() - 1 * 60 * 1000);
     const duplicateOrder = await prisma.customer_order.findFirst({
@@ -62,24 +85,63 @@ async function createCustomerOrder(request, response) {
     }
 
     console.log("Creating order in database...");
-    // Create the order with validated data
-    const corder = await prisma.customer_order.create({
-      data: {
-        name: validatedData.name,
-        lastname: validatedData.lastname,
-        phone: validatedData.phone,
-        email: validatedData.email,
-        company: validatedData.company,
-        adress: validatedData.adress,
-        apartment: validatedData.apartment,
-        postalCode: validatedData.postalCode,
-        status: validatedData.status,
-        city: validatedData.city,
-        country: validatedData.country,
-        orderNotice: validatedData.orderNotice,
-        total: validatedData.total,
-        dateTime: new Date()
-      },
+    // Create the order, its items and the stock decrement in one transaction.
+    // A request without items keeps the previous behaviour: only the order row is created.
+    const corder = await prisma.$transaction(async (tx) => {
+      if (orderItems && orderItems.length > 0) {
+        // Unknown products are a request problem (400), not a stock conflict (409)
+        const existingProducts = await tx.product.findMany({
+          where: { id: { in: orderItems.map((item) => item.productId) } },
+          select: { id: true }
+        });
+        const existingProductIds = new Set(
+          existingProducts.map((product) => product.id)
+        );
+        const unknownProductIds = orderItems
+          .map((item) => item.productId)
+          .filter((productId) => !existingProductIds.has(productId));
+
+        if (unknownProductIds.length > 0) {
+          throw new ValidationError(
+            `Unknown product(s): ${unknownProductIds.join(', ')}`,
+            'items'
+          );
+        }
+      }
+
+      const createdOrder = await tx.customer_order.create({
+        data: {
+          name: validatedData.name,
+          lastname: validatedData.lastname,
+          phone: validatedData.phone,
+          email: validatedData.email,
+          company: validatedData.company,
+          adress: validatedData.adress,
+          apartment: validatedData.apartment,
+          postalCode: validatedData.postalCode,
+          status: validatedData.status,
+          city: validatedData.city,
+          country: validatedData.country,
+          orderNotice: validatedData.orderNotice,
+          total: validatedData.total,
+          dateTime: new Date()
+        },
+      });
+
+      if (orderItems && orderItems.length > 0) {
+        await tx.customer_order_product.createMany({
+          data: orderItems.map((item) => ({
+            customerOrderId: createdOrder.id,
+            productId: item.productId,
+            quantity: item.quantity
+          })),
+        });
+
+        // Throws InsufficientStockError before the commit, so the order rows above roll back
+        await assertAndDecrementStock(tx, orderItems);
+      }
+
+      return createdOrder;
     });
 
     console.log("✅ Order created successfully:", corder);
@@ -144,6 +206,15 @@ async function createCustomerOrder(request, response) {
   } catch (error) {
     console.error("❌ Error creating order:", error);
     
+    // Stock could not be reserved: the transaction rolled back, nothing was written
+    if (error instanceof InsufficientStockError) {
+      return response.status(409).json({
+        error: "Insufficient stock",
+        details: error.message,
+        unavailableProducts: error.unavailableProducts
+      });
+    }
+
     // Handle specific Prisma errors
     if (error.code === 'P2002') {
       return response.status(409).json({ 
@@ -213,25 +284,61 @@ async function updateCustomerOrder(request, response) {
       });
     }
 
-    const updatedOrder = await prisma.customer_order.update({
-      where: {
-        id: existingOrder.id,
-      },
-      data: {
-        name: validatedData.name,
-        lastname: validatedData.lastname,
-        phone: validatedData.phone,
-        email: validatedData.email,
-        company: validatedData.company,
-        adress: validatedData.adress,
-        apartment: validatedData.apartment,
-        postalCode: validatedData.postalCode,
-        status: validatedData.status,
-        city: validatedData.city,
-        country: validatedData.country,
-        orderNotice: validatedData.orderNotice,
-        total: validatedData.total,
-      },
+    const updateData = {
+      name: validatedData.name,
+      lastname: validatedData.lastname,
+      phone: validatedData.phone,
+      email: validatedData.email,
+      company: validatedData.company,
+      adress: validatedData.adress,
+      apartment: validatedData.apartment,
+      postalCode: validatedData.postalCode,
+      status: validatedData.status,
+      city: validatedData.city,
+      country: validatedData.country,
+      orderNotice: validatedData.orderNotice,
+      total: validatedData.total,
+    };
+
+    // The status write and the stock restore share one transaction. On cancellation the status
+    // transition is conditional (status is not already 'cancelled'), so only the request that
+    // actually flips the status gives the stock back: cancelling twice is a no-op and a second,
+    // concurrent cancel cannot add the quantities a second time.
+    const updatedOrder = await prisma.$transaction(async (tx) => {
+      if (validatedData.status === 'cancelled') {
+        const transition = await tx.customer_order.updateMany({
+          where: {
+            id: existingOrder.id,
+            status: { not: 'cancelled' },
+          },
+          data: updateData,
+        });
+
+        if (transition.count === 1) {
+          const orderLines = await tx.customer_order_product.findMany({
+            where: { customerOrderId: existingOrder.id },
+            select: { productId: true, quantity: true },
+          });
+
+          await restoreStock(tx, orderLines);
+        } else {
+          // Already cancelled: keep the field update, but do not restore stock again
+          await tx.customer_order.update({
+            where: { id: existingOrder.id },
+            data: updateData,
+          });
+        }
+      } else {
+        // Any other status change leaves stock untouched
+        await tx.customer_order.update({
+          where: { id: existingOrder.id },
+          data: updateData,
+        });
+      }
+
+      return tx.customer_order.findUnique({
+        where: { id: existingOrder.id },
+      });
     });
 
     // Create notification for status update if status changed

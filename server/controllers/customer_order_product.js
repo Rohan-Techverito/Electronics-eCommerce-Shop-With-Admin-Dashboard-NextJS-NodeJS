@@ -1,6 +1,10 @@
 const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
 const { asyncHandler, AppError } = require("../utills/errorHandler");
+const {
+  assertAndDecrementStock,
+  InsufficientStockError,
+} = require("../services/inventoryService");
 
 const createOrderProduct = asyncHandler(async (request, response) => {
   const { customerOrderId, productId, quantity } = request.body;
@@ -16,34 +20,57 @@ const createOrderProduct = asyncHandler(async (request, response) => {
     throw new AppError("Valid quantity is required", 400);
   }
 
-  // Verify that the customer order exists
-  const existingOrder = await prisma.customer_order.findUnique({
-    where: { id: customerOrderId }
-  });
+  const parsedQuantity = parseInt(quantity);
 
-  if (!existingOrder) {
-    throw new AppError("Customer order not found", 404);
-  }
+  try {
+    // The item row and its stock movement share one transaction: either both happen or neither does
+    const orderProduct = await prisma.$transaction(async (tx) => {
+      // Verify that the customer order exists
+      const existingOrder = await tx.customer_order.findUnique({
+        where: { id: customerOrderId }
+      });
 
-  // Verify that the product exists
-  const existingProduct = await prisma.product.findUnique({
-    where: { id: productId }
-  });
+      if (!existingOrder) {
+        throw new AppError("Customer order not found", 404);
+      }
 
-  if (!existingProduct) {
-    throw new AppError("Product not found", 404);
-  }
+      // Verify that the product exists
+      const existingProduct = await tx.product.findUnique({
+        where: { id: productId }
+      });
 
-  // Create the order product
-  const orderProduct = await prisma.customer_order_product.create({
-    data: {
-      customerOrderId: customerOrderId,
-      productId: productId,
-      quantity: parseInt(quantity)
+      if (!existingProduct) {
+        throw new AppError("Product not found", 404);
+      }
+
+      const createdOrderProduct = await tx.customer_order_product.create({
+        data: {
+          customerOrderId: customerOrderId,
+          productId: productId,
+          quantity: parsedQuantity
+        }
+      });
+
+      await assertAndDecrementStock(tx, [
+        { productId: productId, quantity: parsedQuantity }
+      ]);
+
+      return createdOrderProduct;
+    });
+
+    return response.status(201).json(orderProduct);
+  } catch (error) {
+    // Stock conflicts answer directly with 409 so the unavailable products can be named
+    if (error instanceof InsufficientStockError) {
+      return response.status(409).json({
+        error: "Insufficient stock",
+        details: error.message,
+        unavailableProducts: error.unavailableProducts
+      });
     }
-  });
 
-  return response.status(201).json(orderProduct);
+    throw error;
+  }
 });
 
 const updateProductOrder = asyncHandler(async (request, response) => {
