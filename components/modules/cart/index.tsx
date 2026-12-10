@@ -1,17 +1,89 @@
 "use client"
 
-import { useProductStore } from "@/app/_zustand/store";
+import { ProductInCart, useProductStore } from "@/app/_zustand/store";
 import toast from "react-hot-toast";
 import Image from "next/image"
 import Link from "next/link";
 import { FaCheck, FaCircleQuestion, FaClock, FaXmark } from "react-icons/fa6";
+import { useEffect, useRef } from "react";
 import QuantityInputCart from "@/components/QuantityInputCart";
 import { sanitize } from "@/lib/sanitize";
+import apiClient from "@/lib/api";
 
 export const CartModule = () => {
 
-  const { products, removeFromCart, calculateTotals, total } =
+  const { products, removeFromCart, calculateTotals, total, setProductStock } =
     useProductStore();
+  const hasRefreshedStock = useRef(false);
+
+  // Carts persisted before stock tracking have no inStock value. Refresh it
+  // once on mount so the quantity controls can enforce the current limits.
+  useEffect(() => {
+    if (hasRefreshedStock.current) {
+      return;
+    }
+    hasRefreshedStock.current = true;
+
+    const refreshStock = async () => {
+      const stockUpdates = await Promise.all(
+        products.map(async (product) => {
+          try {
+            const response = await apiClient.get(`/api/products/${product.id}`);
+
+            if (response.ok === false) {
+              return null;
+            }
+
+            const data = await response.json();
+            const inStock = Number(data?.inStock);
+
+            if (!Number.isFinite(inStock)) {
+              return null;
+            }
+
+            return { id: product.id, inStock };
+          } catch {
+            // A failed lookup must not break the cart; leave the line as is.
+            return null;
+          }
+        })
+      );
+
+      let hasUpdates = false;
+
+      stockUpdates.forEach((update) => {
+        if (update) {
+          hasUpdates = true;
+          setProductStock(update.id, update.inStock);
+        }
+      });
+
+      if (hasUpdates) {
+        calculateTotals();
+      }
+    };
+
+    refreshStock();
+
+    // Intentionally run once on mount; stock is refreshed from the products API.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const getStockLabel = (product: ProductInCart) => {
+    if (product.inStock === 0) {
+      return "Out of stock";
+    }
+
+    if (
+      typeof product.inStock === "number" &&
+      Number.isFinite(product.inStock) &&
+      product.amount >= product.inStock
+    ) {
+      return `Only ${product.inStock} left`;
+    }
+
+    return "In stock";
+  };
 
   const handleRemoveItem = (id: string) => {
     removeFromCart(id);
@@ -82,19 +154,26 @@ export const CartModule = () => {
                 </div>
 
                 <p className="mt-4 flex space-x-2 text-sm text-gray-700">
-                  {1 ? (
+                  {product.inStock === 0 ? (
+                    <FaXmark
+                      className="h-5 w-5 flex-shrink-0 text-red-500"
+                      aria-hidden="true"
+                    />
+                  ) : typeof product.inStock === "number" &&
+                    Number.isFinite(product.inStock) &&
+                    product.amount >= product.inStock ? (
+                    <FaClock
+                      className="h-5 w-5 flex-shrink-0 text-amber-500"
+                      aria-hidden="true"
+                    />
+                  ) : (
                     <FaCheck
                       className="h-5 w-5 flex-shrink-0 text-green-500"
                       aria-hidden="true"
                     />
-                  ) : (
-                    <FaClock
-                      className="h-5 w-5 flex-shrink-0 text-gray-300"
-                      aria-hidden="true"
-                    />
                   )}
 
-                  <span>{1 ? "In stock" : `Ships in 3 days`}</span>
+                  <span>{getStockLabel(product)}</span>
                 </p>
               </div>
             </li>

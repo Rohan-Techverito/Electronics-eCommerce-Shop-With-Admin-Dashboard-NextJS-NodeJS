@@ -8,6 +8,14 @@ import toast from "react-hot-toast";
 import { useRouter } from "next/navigation";
 import apiClient from "@/lib/api";
 
+type StockCheckResult = {
+  id: string;
+  title: string;
+  amount: number;
+  inStock: number | null;
+  verified: boolean;
+};
+
 const CheckoutPage = () => {
   const { data: session } = useSession();
   const [checkoutForm, setCheckoutForm] = useState({
@@ -25,7 +33,8 @@ const CheckoutPage = () => {
   });
   
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const { products, total, clearCart } = useProductStore();
+  const { products, total, clearCart, setProductStock, calculateTotals } =
+    useProductStore();
   const router = useRouter();
 
   // Add validation functions that match server requirements
@@ -87,6 +96,74 @@ const CheckoutPage = () => {
     return errors;
   };
 
+  // Verify every cart line against the current product stock before sending
+  // any order request. Failed lookups are treated as unverifiable.
+  const validateStock = async (): Promise<boolean> => {
+    const results: StockCheckResult[] = await Promise.all(
+      products.map(async (product) => {
+        try {
+          const response = await apiClient.get(`/api/products/${product.id}`);
+
+          if (response.ok === false) {
+            throw new Error(`Product request failed: ${response.status}`);
+          }
+
+          const data = await response.json();
+          const inStock = Number(data?.inStock);
+
+          if (!Number.isFinite(inStock)) {
+            throw new Error("Invalid stock value");
+          }
+
+          return {
+            id: product.id,
+            title: data?.title || product.title,
+            amount: product.amount,
+            inStock,
+            verified: true,
+          };
+        } catch {
+          return {
+            id: product.id,
+            title: product.title,
+            amount: product.amount,
+            inStock: null,
+            verified: false,
+          };
+        }
+      })
+    );
+
+    const violations: string[] = [];
+
+    results.forEach((result) => {
+      const inStock = result.inStock;
+
+      if (!result.verified || inStock === null) {
+        violations.push(`${result.title}: stock could not be verified`);
+        return;
+      }
+
+      setProductStock(result.id, inStock);
+
+      if (inStock === 0) {
+        violations.push(`${result.title}: out of stock`);
+      } else if (result.amount > inStock) {
+        violations.push(`${result.title}: only ${inStock} available`);
+      }
+    });
+
+    if (violations.length > 0) {
+      violations.forEach((message) => {
+        toast.error(message);
+      });
+      calculateTotals();
+      return false;
+    }
+
+    return true;
+  };
+
   const makePurchase = async () => {
     // Client-side validation first
     const validationErrors = validateForm();
@@ -119,6 +196,11 @@ const CheckoutPage = () => {
 
     if (total <= 0) {
       toast.error("Invalid order total");
+      return;
+    }
+
+    const stockIsValid = await validateStock();
+    if (!stockIsValid) {
       return;
     }
 

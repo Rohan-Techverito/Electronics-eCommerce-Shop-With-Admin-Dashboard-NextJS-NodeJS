@@ -19,16 +19,29 @@ import toast from "react-hot-toast";
 
 const AddToCartSingleProductBtn = ({ product, quantityCount } : SingleProductBtnProps) => {
   const { addToCart, calculateTotals } = useProductStore();
+  const inStock = Number(product?.inStock);
 
   const handleAddToCart = () => {
+    if (!Number.isFinite(inStock) || inStock <= 0) {
+      toast.error("This product is out of stock");
+      return;
+    }
+
     addToCart({
       id: product?.id.toString(),
       title: product?.title,
       price: product?.price,
       image: product?.mainImage,
-      amount: quantityCount
+      amount: quantityCount,
+      inStock,
     });
     calculateTotals();
+
+    if (quantityCount > inStock) {
+      toast.error(`Only ${inStock} left in stock`);
+      return;
+    }
+
     toast.success("Product added to the cart");
   };
   return (

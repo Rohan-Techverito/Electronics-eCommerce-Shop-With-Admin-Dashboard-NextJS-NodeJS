@@ -20,17 +20,30 @@ const BuyNowSingleProductBtn = ({
 }: SingleProductBtnProps) => {
   const router = useRouter();
   const { addToCart, calculateTotals } = useProductStore();
+  const inStock = Number(product?.inStock);
 
   const handleAddToCart = () => {
+    if (!Number.isFinite(inStock) || inStock <= 0) {
+      toast.error("This product is out of stock");
+      return;
+    }
+
     addToCart({
       id: product?.id.toString(),
       title: product?.title,
       price: product?.price,
       image: product?.mainImage,
       amount: quantityCount,
+      inStock,
     });
     calculateTotals();
-    toast.success("Product added to the cart");
+
+    if (quantityCount > inStock) {
+      toast.error(`Only ${inStock} left in stock`);
+    } else {
+      toast.success("Product added to the cart");
+    }
+
     router.push("/checkout");
   };
   return (
