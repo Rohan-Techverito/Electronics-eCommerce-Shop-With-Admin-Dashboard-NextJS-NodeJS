@@ -25,8 +25,71 @@ const CheckoutPage = () => {
   });
   
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const { products, total, clearCart } = useProductStore();
+  const { products, total, clearCart, setCartItemStock } = useProductStore();
   const router = useRouter();
+
+  // Best-effort stock validation. Snapshot violations always block; a failed
+  // live refresh is non-blocking so transient API errors do not stop orders.
+  const validateCartStock = async (): Promise<boolean> => {
+    try {
+      const violations: { title: string; available: number }[] = [];
+
+      for (const product of products) {
+        const snapshotStock =
+          typeof product.inStock === "number" && Number.isFinite(product.inStock)
+            ? Math.floor(product.inStock)
+            : undefined;
+
+        let availableStock = snapshotStock;
+        let exceedsStock =
+          snapshotStock !== undefined &&
+          (snapshotStock <= 0 || product.amount > snapshotStock);
+
+        try {
+          const response = await apiClient.get(`/api/products/${product.id}`);
+
+          if (response.ok) {
+            const liveProduct = await response.json();
+            const liveStock =
+              typeof liveProduct?.inStock === "number" &&
+              Number.isFinite(liveProduct.inStock)
+                ? Math.floor(liveProduct.inStock)
+                : undefined;
+
+            if (liveStock !== undefined) {
+              setCartItemStock(product.id, liveStock);
+              availableStock = liveStock;
+              exceedsStock = liveStock <= 0 || product.amount > liveStock;
+            }
+          }
+        } catch (refreshError) {
+          console.log(
+            `Could not refresh stock for product ${product.id}`,
+            refreshError
+          );
+        }
+
+        if (exceedsStock) {
+          violations.push({
+            title: product.title,
+            available: availableStock ?? 0,
+          });
+        }
+      }
+
+      if (violations.length > 0) {
+        violations.forEach(({ title, available }) => {
+          toast.error(`${title}: Only ${available} left in stock`);
+        });
+        return false;
+      }
+
+      return true;
+    } catch (error) {
+      console.error("Stock validation failed:", error);
+      return false;
+    }
+  };
 
   // Add validation functions that match server requirements
   const validateForm = () => {
@@ -119,6 +182,11 @@ const CheckoutPage = () => {
 
     if (total <= 0) {
       toast.error("Invalid order total");
+      return;
+    }
+
+    const stockIsValid = await validateCartStock();
+    if (!stockIsValid) {
       return;
     }
 

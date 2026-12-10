@@ -82,19 +82,32 @@ export const CartModule = () => {
                 </div>
 
                 <p className="mt-4 flex space-x-2 text-sm text-gray-700">
-                  {1 ? (
+                  {product.inStock === 0 ? (
+                    <FaXmark
+                      className="h-5 w-5 flex-shrink-0 text-red-500"
+                      aria-hidden="true"
+                    />
+                  ) : typeof product.inStock === "number" &&
+                    product.amount >= product.inStock ? (
+                    <FaClock
+                      className="h-5 w-5 flex-shrink-0 text-amber-500"
+                      aria-hidden="true"
+                    />
+                  ) : (
                     <FaCheck
                       className="h-5 w-5 flex-shrink-0 text-green-500"
                       aria-hidden="true"
                     />
-                  ) : (
-                    <FaClock
-                      className="h-5 w-5 flex-shrink-0 text-gray-300"
-                      aria-hidden="true"
-                    />
                   )}
 
-                  <span>{1 ? "In stock" : `Ships in 3 days`}</span>
+                  <span>
+                    {product.inStock === 0
+                      ? "Out of stock"
+                      : typeof product.inStock === "number" &&
+                        product.amount >= product.inStock
+                      ? `Only ${product.inStock} left`
+                      : "In stock"}
+                  </span>
                 </p>
               </div>
             </li>
