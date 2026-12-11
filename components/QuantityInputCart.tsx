@@ -10,24 +10,45 @@
 
 "use client";
 import { ProductInCart, useProductStore } from "@/app/_zustand/store";
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { FaPlus } from "react-icons/fa6";
 import { FaMinus } from "react-icons/fa6";
+import { clampQuantity, getStockLimit } from "@/lib/cartStock";
 
 const QuantityInputCart = ({ product } : { product: ProductInCart }) => {
   const [quantityCount, setQuantityCount] = useState<number>(product.amount);
   const { updateCartAmount, calculateTotals } = useProductStore();
+  const stockLimit = getStockLimit(product.inStock);
+  const atStockLimit = stockLimit !== undefined && quantityCount >= stockLimit;
+
+  useEffect(() => {
+    setQuantityCount(product.amount);
+  }, [product.amount]);
 
   const handleQuantityChange = (actionName: string): void => {
     if (actionName === "plus") {
-      setQuantityCount(() => quantityCount + 1);
-      updateCartAmount(product.id, quantityCount + 1);
-      calculateTotals();
+      if (atStockLimit) {
+        return;
+      }
 
-      
-    } else if (actionName === "minus" && quantityCount !== 1) {
-      setQuantityCount(() => quantityCount - 1);
-      updateCartAmount(product.id, quantityCount - 1);
+      const nextAmount = clampQuantity(quantityCount + 1, stockLimit);
+
+      if (nextAmount === quantityCount) {
+        return;
+      }
+
+      setQuantityCount(nextAmount);
+      updateCartAmount(product.id, nextAmount);
+      calculateTotals();
+    } else if (actionName === "minus" && quantityCount > 1) {
+      const nextAmount = clampQuantity(quantityCount - 1, stockLimit);
+
+      if (nextAmount === quantityCount) {
+        return;
+      }
+
+      setQuantityCount(nextAmount);
+      updateCartAmount(product.id, nextAmount);
       calculateTotals();
     }
   };
@@ -58,7 +79,8 @@ const QuantityInputCart = ({ product } : { product: ProductInCart }) => {
 
         <button
           type="button"
-          className="size-10 leading-10 text-gray-600 transition hover:opacity-75 flex items-center justify-center"
+          disabled={atStockLimit}
+          className="size-10 leading-10 text-gray-600 transition hover:opacity-75 flex items-center justify-center disabled:cursor-not-allowed disabled:opacity-40"
           onClick={() => handleQuantityChange("plus")}
         >
           <FaPlus />

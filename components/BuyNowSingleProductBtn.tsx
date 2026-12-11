@@ -13,6 +13,7 @@ import { useProductStore } from "@/app/_zustand/store";
 import React from "react";
 import toast from "react-hot-toast";
 import { useRouter } from "next/navigation";
+import { clampQuantity, getStockLimit } from "@/lib/cartStock";
 
 const BuyNowSingleProductBtn = ({
   product,
@@ -22,14 +23,29 @@ const BuyNowSingleProductBtn = ({
   const { addToCart, calculateTotals } = useProductStore();
 
   const handleAddToCart = () => {
+    const stockLimit = getStockLimit(product?.inStock);
+
+    if (stockLimit === undefined || stockLimit <= 0) {
+      toast.error("This product is out of stock");
+      return;
+    }
+
+    const amount = clampQuantity(quantityCount, stockLimit);
+
     addToCart({
       id: product?.id.toString(),
       title: product?.title,
       price: product?.price,
       image: product?.mainImage,
-      amount: quantityCount,
+      amount: amount,
+      inStock: stockLimit,
     });
     calculateTotals();
+
+    if (amount < quantityCount) {
+      toast(`Only ${stockLimit} left in stock`);
+    }
+
     toast.success("Product added to the cart");
     router.push("/checkout");
   };

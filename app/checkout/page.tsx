@@ -7,6 +7,13 @@ import { useSession } from "next-auth/react";
 import toast from "react-hot-toast";
 import { useRouter } from "next/navigation";
 import apiClient from "@/lib/api";
+import { getStockLimit, getStockViolation } from "@/lib/cartStock";
+
+type StockViolation = {
+  id: string;
+  title: string;
+  available: number;
+};
 
 const CheckoutPage = () => {
   const { data: session } = useSession();
@@ -25,8 +32,77 @@ const CheckoutPage = () => {
   });
   
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const { products, total, clearCart } = useProductStore();
+  const [stockIssues, setStockIssues] = useState<StockViolation[]>([]);
+  const { products, total, clearCart, setCartItemStock } = useProductStore();
   const router = useRouter();
+
+  // Validate every line against live stock where possible, falling back to the
+  // cart snapshot. Any violation blocks the order before the order API is hit.
+  const validateCartStock = async (): Promise<boolean> => {
+    setStockIssues([]);
+
+    try {
+      const violations: StockViolation[] = [];
+
+      for (const product of products) {
+        const snapshotStock = getStockLimit(product.inStock);
+        let availableStock = snapshotStock;
+
+        try {
+          const response = await apiClient.get(`/api/products/${product.id}`);
+
+          if (response.ok) {
+            const liveProduct = await response.json();
+            const liveStock = getStockLimit(liveProduct?.inStock);
+
+            if (liveStock !== undefined) {
+              setCartItemStock(product.id, liveStock);
+              availableStock = liveStock;
+            }
+          }
+        } catch (refreshError) {
+          console.log(
+            `Could not refresh stock for product ${product.id}`,
+            refreshError
+          );
+        }
+
+        if (availableStock === undefined) {
+          // Neither the live value nor the cart snapshot gave us a usable cap.
+          violations.push({
+            id: product.id,
+            title: product.title,
+            available: 0,
+          });
+          continue;
+        }
+
+        const violation = getStockViolation(product.amount, availableStock);
+
+        if (violation !== null) {
+          violations.push({
+            id: product.id,
+            title: product.title,
+            available: violation,
+          });
+        }
+      }
+
+      if (violations.length > 0) {
+        setStockIssues(violations);
+        violations.forEach(({ title, available }) => {
+          toast.error(`${title}: Only ${available} left in stock`);
+        });
+        return false;
+      }
+
+      setStockIssues([]);
+      return true;
+    } catch (error) {
+      console.error("Stock validation failed:", error);
+      return false;
+    }
+  };
 
   // Add validation functions that match server requirements
   const validateForm = () => {
@@ -119,6 +195,11 @@ const CheckoutPage = () => {
 
     if (total <= 0) {
       toast.error("Invalid order total");
+      return;
+    }
+
+    const stockIsValid = await validateCartStock();
+    if (!stockIsValid) {
       return;
     }
 
@@ -745,6 +826,20 @@ const CheckoutPage = () => {
             </section>
 
             <div className="mt-10 border-t border-gray-200 pt-6 ml-0">
+              {stockIssues.length > 0 && (
+                <div className="mb-4 rounded-md border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+                  <p className="font-medium">
+                    Some items exceed the available stock:
+                  </p>
+                  <ul className="mt-2 list-disc space-y-1 pl-5">
+                    {stockIssues.map((issue) => (
+                      <li key={issue.id}>
+                        {issue.title}: only {issue.available} left in stock
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
               <button
                 type="button"
                 onClick={makePurchase}

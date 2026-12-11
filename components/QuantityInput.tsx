@@ -13,20 +13,26 @@
 import React from "react";
 import { FaPlus } from "react-icons/fa6";
 import { FaMinus } from "react-icons/fa6";
+import { clampQuantity, getStockLimit } from "@/lib/cartStock";
 
 interface QuantityInputProps {
   quantityCount: number;
   setQuantityCount: React.Dispatch<React.SetStateAction<number>>;
+  max?: number;
 }
 
-const QuantityInput = ({quantityCount, setQuantityCount} : QuantityInputProps) => {
-
+const QuantityInput = ({quantityCount, setQuantityCount, max} : QuantityInputProps) => {
+  const stockLimit = getStockLimit(max);
+  const atMax = stockLimit !== undefined && quantityCount >= stockLimit;
 
   const handleQuantityChange = (actionName: string): void => {
     if (actionName === "plus") {
-      setQuantityCount(quantityCount + 1);
-    } else if (actionName === "minus" && quantityCount !== 1) {
-      setQuantityCount(quantityCount - 1);
+      if (atMax) {
+        return;
+      }
+      setQuantityCount((current) => clampQuantity(current + 1, stockLimit));
+    } else if (actionName === "minus" && quantityCount > 1) {
+      setQuantityCount((current) => clampQuantity(current - 1, stockLimit));
     }
   };
 
@@ -53,7 +59,8 @@ const QuantityInput = ({quantityCount, setQuantityCount} : QuantityInputProps) =
 
         <button
           type="button"
-          className="size-10 leading-10 text-gray-600 transition hover:opacity-75 flex justify-center items-center border"
+          disabled={atMax}
+          className="size-10 leading-10 text-gray-600 transition hover:opacity-75 flex justify-center items-center border disabled:cursor-not-allowed disabled:opacity-40"
           onClick={() => handleQuantityChange("plus")}
         >
           <FaPlus />
