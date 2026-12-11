@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
+import { clampQuantity, getStockLimit } from "@/lib/cartStock";
 
 export type ProductInCart = {
   id: string;
@@ -23,26 +24,6 @@ export type Actions = {
   setCartItemStock: (id: string, inStock: number) => void;
   calculateTotals: () => void;
   clearCart: () => void;
-};
-
-const getStockLimit = (inStock?: number): number | undefined => {
-  if (typeof inStock !== "number" || !Number.isFinite(inStock)) {
-    return undefined;
-  }
-
-  return Math.floor(inStock);
-};
-
-const clampAmount = (amount: number, inStock?: number): number => {
-  const stockLimit = getStockLimit(inStock);
-  const flooredAmount = Number.isFinite(amount) ? Math.floor(amount) : 1;
-
-  if (stockLimit === undefined) {
-    return Math.max(1, flooredAmount);
-  }
-
-  // Out-of-stock lines stay at the minimum quantity; checkout blocks them.
-  return Math.min(Math.max(1, flooredAmount), Math.max(1, stockLimit));
 };
 
 export const useProductStore = create<State & Actions>()(
@@ -70,7 +51,7 @@ export const useProductStore = create<State & Actions>()(
                 ...state.products,
                 {
                   ...newProduct,
-                  amount: clampAmount(newProduct.amount, stockLimit),
+                  amount: clampQuantity(newProduct.amount, stockLimit),
                   inStock: stockLimit,
                 },
               ],
@@ -78,10 +59,7 @@ export const useProductStore = create<State & Actions>()(
           }
 
           const requestedAmount = cartItem.amount + newProduct.amount;
-          const nextAmount = Math.min(
-            Math.max(1, Number.isFinite(requestedAmount) ? Math.floor(requestedAmount) : 1),
-            stockLimit
-          );
+          const nextAmount = clampQuantity(requestedAmount, stockLimit);
 
           return {
             products: state.products.map((product) =>
@@ -138,7 +116,7 @@ export const useProductStore = create<State & Actions>()(
           return {
             products: state.products.map((product) =>
               product.id === cartItem.id
-                ? { ...product, amount: clampAmount(amount, product.inStock) }
+                ? { ...product, amount: clampQuantity(amount, product.inStock) }
                 : product
             ),
           };

@@ -7,6 +7,7 @@ import Link from "next/link";
 import { FaCheck, FaCircleQuestion, FaClock, FaXmark } from "react-icons/fa6";
 import QuantityInputCart from "@/components/QuantityInputCart";
 import { sanitize } from "@/lib/sanitize";
+import { getStockLimit } from "@/lib/cartStock";
 
 export const CartModule = () => {
 
@@ -30,8 +31,19 @@ export const CartModule = () => {
           role="list"
           className="divide-y divide-gray-200 border-b border-t border-gray-200"
         >
-          {products.map((product) => (
-            <li key={product.id} className="flex py-6 sm:py-10">
+          {products.map((product) => {
+            const stockLimit = getStockLimit(product.inStock);
+            const atStockCap =
+              stockLimit !== undefined && product.amount >= stockLimit;
+            const statusLabel =
+              stockLimit === 0
+                ? "Out of stock"
+                : atStockCap
+                ? `Only ${stockLimit} left`
+                : "In stock";
+
+            return (
+              <li key={product.id} className="flex py-6 sm:py-10">
               <div className="flex-shrink-0">
                 <Image
                   width={192}
@@ -82,13 +94,12 @@ export const CartModule = () => {
                 </div>
 
                 <p className="mt-4 flex space-x-2 text-sm text-gray-700">
-                  {product.inStock === 0 ? (
+                  {stockLimit === 0 ? (
                     <FaXmark
                       className="h-5 w-5 flex-shrink-0 text-red-500"
                       aria-hidden="true"
                     />
-                  ) : typeof product.inStock === "number" &&
-                    product.amount >= product.inStock ? (
+                  ) : atStockCap ? (
                     <FaClock
                       className="h-5 w-5 flex-shrink-0 text-amber-500"
                       aria-hidden="true"
@@ -100,18 +111,12 @@ export const CartModule = () => {
                     />
                   )}
 
-                  <span>
-                    {product.inStock === 0
-                      ? "Out of stock"
-                      : typeof product.inStock === "number" &&
-                        product.amount >= product.inStock
-                      ? `Only ${product.inStock} left`
-                      : "In stock"}
-                  </span>
+                  <span>{statusLabel}</span>
                 </p>
               </div>
             </li>
-          ))}
+            );
+          })}
         </ul>
       </section>
 

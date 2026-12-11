@@ -13,6 +13,7 @@
 import React from "react";
 import { FaPlus } from "react-icons/fa6";
 import { FaMinus } from "react-icons/fa6";
+import { clampQuantity, getStockLimit } from "@/lib/cartStock";
 
 interface QuantityInputProps {
   quantityCount: number;
@@ -21,18 +22,17 @@ interface QuantityInputProps {
 }
 
 const QuantityInput = ({quantityCount, setQuantityCount, max} : QuantityInputProps) => {
-  const atMax =
-    typeof max === "number" && Number.isFinite(max) && quantityCount >= max;
-
+  const stockLimit = getStockLimit(max);
+  const atMax = stockLimit !== undefined && quantityCount >= stockLimit;
 
   const handleQuantityChange = (actionName: string): void => {
     if (actionName === "plus") {
       if (atMax) {
         return;
       }
-      setQuantityCount(quantityCount + 1);
-    } else if (actionName === "minus" && quantityCount !== 1) {
-      setQuantityCount(quantityCount - 1);
+      setQuantityCount((current) => clampQuantity(current + 1, stockLimit));
+    } else if (actionName === "minus" && quantityCount > 1) {
+      setQuantityCount((current) => clampQuantity(current - 1, stockLimit));
     }
   };
 
