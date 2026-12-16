@@ -8,6 +8,59 @@ import toast from "react-hot-toast";
 import { useRouter } from "next/navigation";
 import apiClient from "@/lib/api";
 
+const validateCartStock = async (
+  cartProducts: { id: string; title: string; amount: number }[]
+): Promise<string[]> => {
+  const errors: string[] = [];
+
+  for (const cartProduct of cartProducts) {
+    let productData: any;
+
+    try {
+      const response = await apiClient.get(`/api/products/${cartProduct.id}`);
+
+      if (!response || (typeof response.ok === "boolean" && !response.ok)) {
+        errors.push(
+          `${cartProduct.title}: Only 0 left in stock (requested ${cartProduct.amount})`
+        );
+        continue;
+      }
+
+      productData = await response.json();
+    } catch (error) {
+      errors.push(
+        `${cartProduct.title}: Unable to verify stock, please try again`
+      );
+      continue;
+    }
+
+    if (!productData || productData.error) {
+      errors.push(
+        `${cartProduct.title}: Only 0 left in stock (requested ${cartProduct.amount})`
+      );
+      continue;
+    }
+
+    const availableStock =
+      typeof productData.inStock === "number" &&
+      Number.isFinite(productData.inStock)
+        ? productData.inStock
+        : 0;
+
+    if (availableStock <= 0) {
+      errors.push(
+        `${cartProduct.title}: Only 0 left in stock (requested ${cartProduct.amount})`
+      );
+    } else if (cartProduct.amount > availableStock) {
+      errors.push(
+        `${cartProduct.title}: Only ${availableStock} left in stock (requested ${cartProduct.amount})`
+      );
+    }
+  }
+
+  return errors;
+};
+
 const CheckoutPage = () => {
   const { data: session } = useSession();
   const [checkoutForm, setCheckoutForm] = useState({
@@ -25,6 +78,7 @@ const CheckoutPage = () => {
   });
   
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [stockValidationErrors, setStockValidationErrors] = useState<string[]>([]);
   const { products, total, clearCart } = useProductStore();
   const router = useRouter();
 
@@ -88,6 +142,17 @@ const CheckoutPage = () => {
   };
 
   const makePurchase = async () => {
+    // Verify current stock before validating or submitting the order
+    const stockErrors = await validateCartStock(products);
+    if (stockErrors.length > 0) {
+      setStockValidationErrors(stockErrors);
+      stockErrors.forEach(error => {
+        toast.error(error);
+      });
+      return;
+    }
+    setStockValidationErrors([]);
+
     // Client-side validation first
     const validationErrors = validateForm();
     if (validationErrors.length > 0) {
@@ -745,6 +810,16 @@ const CheckoutPage = () => {
             </section>
 
             <div className="mt-10 border-t border-gray-200 pt-6 ml-0">
+              {stockValidationErrors.length > 0 && (
+                <ul
+                  role="alert"
+                  className="mb-4 list-disc rounded-md border border-red-200 bg-red-50 py-3 pl-8 pr-4 text-sm text-red-700"
+                >
+                  {stockValidationErrors.map((error, index) => (
+                    <li key={index}>{error}</li>
+                  ))}
+                </ul>
+              )}
               <button
                 type="button"
                 onClick={makePurchase}

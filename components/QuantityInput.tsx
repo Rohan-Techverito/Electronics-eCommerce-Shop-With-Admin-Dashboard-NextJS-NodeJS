@@ -17,16 +17,27 @@ import { FaMinus } from "react-icons/fa6";
 interface QuantityInputProps {
   quantityCount: number;
   setQuantityCount: React.Dispatch<React.SetStateAction<number>>;
+  inStock?: number;
 }
 
-const QuantityInput = ({quantityCount, setQuantityCount} : QuantityInputProps) => {
+const QuantityInput = ({quantityCount, setQuantityCount, inStock} : QuantityInputProps) => {
+  const hasStockLimit = typeof inStock === "number" && Number.isFinite(inStock);
+  const maxQuantity = hasStockLimit ? Math.max(0, inStock) : Infinity;
+  const isAtMaxQuantity = hasStockLimit && quantityCount >= maxQuantity;
 
 
   const handleQuantityChange = (actionName: string): void => {
     if (actionName === "plus") {
-      setQuantityCount(quantityCount + 1);
-    } else if (actionName === "minus" && quantityCount !== 1) {
-      setQuantityCount(quantityCount - 1);
+      if (isAtMaxQuantity) {
+        return;
+      }
+      setQuantityCount(
+        hasStockLimit
+          ? Math.min(quantityCount + 1, maxQuantity)
+          : quantityCount + 1
+      );
+    } else if (actionName === "minus" && quantityCount > 1) {
+      setQuantityCount(Math.max(1, quantityCount - 1));
     }
   };
 
@@ -53,7 +64,8 @@ const QuantityInput = ({quantityCount, setQuantityCount} : QuantityInputProps) =
 
         <button
           type="button"
-          className="size-10 leading-10 text-gray-600 transition hover:opacity-75 flex justify-center items-center border"
+          disabled={isAtMaxQuantity}
+          className="size-10 leading-10 text-gray-600 transition hover:opacity-75 flex justify-center items-center border disabled:opacity-50 disabled:cursor-not-allowed"
           onClick={() => handleQuantityChange("plus")}
         >
           <FaPlus />
