@@ -22,12 +22,23 @@ const BuyNowSingleProductBtn = ({
   const { addToCart, calculateTotals } = useProductStore();
 
   const handleAddToCart = () => {
+    if (product.inStock <= 0) {
+      toast.error("Out of stock");
+      return;
+    }
+
+    const quantity = Math.min(quantityCount, product.inStock);
+    if (quantity < quantityCount) {
+      toast.error(`Only ${product.inStock} left in stock`);
+    }
+
     addToCart({
       id: product?.id.toString(),
       title: product?.title,
       price: product?.price,
       image: product?.mainImage,
-      amount: quantityCount,
+      amount: quantity,
+      inStock: product.inStock,
     });
     calculateTotals();
     toast.success("Product added to the cart");

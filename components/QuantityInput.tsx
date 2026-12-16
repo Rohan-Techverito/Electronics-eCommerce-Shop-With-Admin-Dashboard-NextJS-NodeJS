@@ -17,13 +17,18 @@ import { FaMinus } from "react-icons/fa6";
 interface QuantityInputProps {
   quantityCount: number;
   setQuantityCount: React.Dispatch<React.SetStateAction<number>>;
+  max?: number;
 }
 
-const QuantityInput = ({quantityCount, setQuantityCount} : QuantityInputProps) => {
+const QuantityInput = ({quantityCount, setQuantityCount, max} : QuantityInputProps) => {
 
+  const atMax = typeof max === "number" && quantityCount >= max;
 
   const handleQuantityChange = (actionName: string): void => {
     if (actionName === "plus") {
+      if (atMax) {
+        return;
+      }
       setQuantityCount(quantityCount + 1);
     } else if (actionName === "minus" && quantityCount !== 1) {
       setQuantityCount(quantityCount - 1);
@@ -53,8 +58,9 @@ const QuantityInput = ({quantityCount, setQuantityCount} : QuantityInputProps) =
 
         <button
           type="button"
-          className="size-10 leading-10 text-gray-600 transition hover:opacity-75 flex justify-center items-center border"
+          className="size-10 leading-10 text-gray-600 transition hover:opacity-75 flex justify-center items-center border disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:opacity-40"
           onClick={() => handleQuantityChange("plus")}
+          disabled={atMax}
         >
           <FaPlus />
         </button>

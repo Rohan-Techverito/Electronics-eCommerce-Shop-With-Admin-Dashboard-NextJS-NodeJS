@@ -7,6 +7,21 @@ export type ProductInCart = {
   price: number;
   image: string;
   amount: number;
+  inStock: number;
+};
+
+const hasStockCap = (inStock: unknown): inStock is number =>
+  typeof inStock === "number" && Number.isFinite(inStock);
+
+const clampToStock = (amount: number, inStock: unknown): number => {
+  const floored = Math.max(1, Math.floor(amount));
+  if (!hasStockCap(inStock)) {
+    return floored;
+  }
+  if (inStock <= 0) {
+    return 0;
+  }
+  return Math.min(floored, inStock);
 };
 
 export type State = {
@@ -35,15 +50,34 @@ export const useProductStore = create<State & Actions>()(
             (item) => item.id === newProduct.id
           );
           if (!cartItem) {
-            return { products: [...state.products, newProduct] };
-          } else {
-            state.products.map((product) => {
-              if (product.id === cartItem.id) {
-                product.amount += newProduct.amount;
-              }
-            });
+            if (hasStockCap(newProduct.inStock) && newProduct.inStock <= 0) {
+              return { products: state.products };
+            }
+            const amount = clampToStock(newProduct.amount, newProduct.inStock);
+            return {
+              products: [...state.products, { ...newProduct, amount }],
+            };
           }
-          return { products: [...state.products] };
+
+          const stockCap = hasStockCap(newProduct.inStock)
+            ? newProduct.inStock
+            : cartItem.inStock;
+          const combinedAmount = cartItem.amount + newProduct.amount;
+          const amount = hasStockCap(stockCap)
+            ? stockCap <= 0
+              ? 0
+              : Math.min(combinedAmount, stockCap)
+            : combinedAmount;
+          const updatedItem: ProductInCart = {
+            ...cartItem,
+            amount,
+            inStock: stockCap as number,
+          };
+          return {
+            products: state.products.map((product) =>
+              product.id === cartItem.id ? updatedItem : product
+            ),
+          };
         });
       },
       clearCart: () => {
@@ -87,15 +121,16 @@ export const useProductStore = create<State & Actions>()(
 
           if (!cartItem) {
             return { products: [...state.products] };
-          } else {
-            state.products.map((product) => {
-              if (product.id === cartItem.id) {
-                product.amount = amount;
-              }
-            });
           }
 
-          return { products: [...state.products] };
+          const clampedAmount = clampToStock(amount, cartItem.inStock);
+          return {
+            products: state.products.map((product) =>
+              product.id === cartItem.id
+                ? { ...product, amount: clampedAmount }
+                : product
+            ),
+          };
         });
       },
     }),

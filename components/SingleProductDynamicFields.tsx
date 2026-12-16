@@ -21,8 +21,9 @@ const SingleProductDynamicFields = ({ product }: { product: Product }) => {
       <QuantityInput
         quantityCount={quantityCount}
         setQuantityCount={setQuantityCount}
+        max={product.inStock}
       />
-      {Boolean(product.inStock) && (
+      {product.inStock > 0 ? (
         <div className="flex gap-x-5 max-[500px]:flex-col max-[500px]:items-center max-[500px]:gap-y-1">
           <AddToCartSingleProductBtn
             quantityCount={quantityCount}
@@ -33,6 +34,8 @@ const SingleProductDynamicFields = ({ product }: { product: Product }) => {
             product={product}
           />
         </div>
+      ) : (
+        <p className="text-lg font-medium text-red-600">Out of stock</p>
       )}
     </>
   );

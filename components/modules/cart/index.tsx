@@ -68,6 +68,12 @@ export const CartModule = () => {
 
                   <div className="mt-4 sm:mt-0 sm:pr-9">
                     <QuantityInputCart product={product} />
+                    {product.inStock > 0 &&
+                      product.amount >= product.inStock && (
+                        <p className="mt-1 text-xs text-red-600">
+                          Only {product.inStock} left
+                        </p>
+                      )}
                     <div className="absolute right-0 top-0">
                       <button
                         onClick={() => handleRemoveItem(product.id)}

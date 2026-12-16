@@ -28,6 +28,52 @@ const CheckoutPage = () => {
   const { products, total, clearCart } = useProductStore();
   const router = useRouter();
 
+  const validateCartStock = async (): Promise<boolean> => {
+    const stockErrors: string[] = [];
+
+    for (const product of products) {
+      try {
+        const response = await apiClient.get(`/api/products/${product.id}`);
+        if (response && response.ok === false) {
+          stockErrors.push(
+            `Only 0 left of ${product.title}; reduce the quantity in your cart`
+          );
+          continue;
+        }
+
+        const freshProduct = await response.json();
+        const inStock =
+          typeof freshProduct?.inStock === "number"
+            ? freshProduct.inStock
+            : 0;
+
+        if (inStock <= 0 || product.amount > inStock) {
+          stockErrors.push(
+            `Only ${Math.max(0, inStock)} left of ${product.title}; reduce the quantity in your cart`
+          );
+        }
+      } catch (error) {
+        console.error(
+          "Error validating product stock:",
+          product.id,
+          error
+        );
+        stockErrors.push(
+          `Unable to verify stock for ${product.title}; please try again`
+        );
+      }
+    }
+
+    if (stockErrors.length > 0) {
+      stockErrors.forEach((errorMessage) => {
+        toast.error(errorMessage);
+      });
+      return false;
+    }
+
+    return true;
+  };
+
   // Add validation functions that match server requirements
   const validateForm = () => {
     const errors: string[] = [];
@@ -119,6 +165,11 @@ const CheckoutPage = () => {
 
     if (total <= 0) {
       toast.error("Invalid order total");
+      return;
+    }
+
+    const stockIsValid = await validateCartStock();
+    if (!stockIsValid) {
       return;
     }
 
