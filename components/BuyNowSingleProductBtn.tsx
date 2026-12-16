@@ -20,14 +20,25 @@ const BuyNowSingleProductBtn = ({
 }: SingleProductBtnProps) => {
   const router = useRouter();
   const { addToCart, calculateTotals } = useProductStore();
+  const inStock =
+    typeof product?.inStock === "number" && Number.isFinite(product.inStock)
+      ? product.inStock
+      : 0;
 
   const handleAddToCart = () => {
+    if (inStock <= 0) {
+      toast.error("This product is out of stock");
+      return;
+    }
+
+    const amount = Math.max(1, Math.min(quantityCount, inStock));
     addToCart({
       id: product?.id.toString(),
       title: product?.title,
       price: product?.price,
       image: product?.mainImage,
-      amount: quantityCount,
+      amount,
+      inStock,
     });
     calculateTotals();
     toast.success("Product added to the cart");

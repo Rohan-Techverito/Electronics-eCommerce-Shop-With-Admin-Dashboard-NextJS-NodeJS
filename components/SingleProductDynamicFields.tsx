@@ -16,13 +16,18 @@ import BuyNowSingleProductBtn from "./BuyNowSingleProductBtn";
 
 const SingleProductDynamicFields = ({ product }: { product: Product }) => {
   const [quantityCount, setQuantityCount] = useState<number>(1);
+  const inStock =
+    typeof product?.inStock === "number" && Number.isFinite(product.inStock)
+      ? product.inStock
+      : 0;
   return (
     <>
       <QuantityInput
         quantityCount={quantityCount}
         setQuantityCount={setQuantityCount}
+        inStock={inStock}
       />
-      {Boolean(product.inStock) && (
+      {inStock > 0 && (
         <div className="flex gap-x-5 max-[500px]:flex-col max-[500px]:items-center max-[500px]:gap-y-1">
           <AddToCartSingleProductBtn
             quantityCount={quantityCount}

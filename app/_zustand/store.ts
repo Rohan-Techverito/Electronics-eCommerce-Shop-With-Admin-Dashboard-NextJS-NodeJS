@@ -7,6 +7,19 @@ export type ProductInCart = {
   price: number;
   image: string;
   amount: number;
+  inStock?: number;
+};
+
+const isNumericStock = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value);
+
+const getStockCap = (...values: Array<number | undefined>): number => {
+  for (const value of values) {
+    if (isNumericStock(value)) {
+      return value;
+    }
+  }
+  return Infinity;
 };
 
 export type State = {
@@ -34,16 +47,53 @@ export const useProductStore = create<State & Actions>()(
           const cartItem = state.products.find(
             (item) => item.id === newProduct.id
           );
-          if (!cartItem) {
-            return { products: [...state.products, newProduct] };
-          } else {
-            state.products.map((product) => {
-              if (product.id === cartItem.id) {
-                product.amount += newProduct.amount;
-              }
-            });
+
+          if (isNumericStock(newProduct.inStock) && newProduct.inStock <= 0) {
+            return { products: state.products };
           }
-          return { products: [...state.products] };
+
+          const stockCap = getStockCap(
+            newProduct.inStock,
+            cartItem?.inStock
+          );
+          const hasStockCap = Number.isFinite(stockCap);
+
+          if (hasStockCap && stockCap <= 0) {
+            return { products: state.products };
+          }
+
+          if (!cartItem) {
+            const amount = hasStockCap
+              ? Math.min(newProduct.amount, stockCap)
+              : newProduct.amount;
+            const cartProduct: ProductInCart = {
+              ...newProduct,
+              amount,
+              ...(isNumericStock(newProduct.inStock)
+                ? { inStock: newProduct.inStock }
+                : {}),
+            };
+            return { products: [...state.products, cartProduct] };
+          }
+
+          const nextAmount = hasStockCap
+            ? Math.min(cartItem.amount + newProduct.amount, stockCap)
+            : cartItem.amount + newProduct.amount;
+
+          return {
+            products: state.products.map((product) => {
+              if (product.id !== cartItem.id) {
+                return product;
+              }
+              return {
+                ...product,
+                amount: nextAmount,
+                ...(isNumericStock(newProduct.inStock)
+                  ? { inStock: newProduct.inStock }
+                  : {}),
+              };
+            }),
+          };
         });
       },
       clearCart: () => {
@@ -58,10 +108,11 @@ export const useProductStore = create<State & Actions>()(
       },
       removeFromCart: (id) => {
         set((state) => {
-          state.products = state.products.filter(
-            (product: ProductInCart) => product.id !== id
-          );
-          return { products: state.products };
+          return {
+            products: state.products.filter(
+              (product: ProductInCart) => product.id !== id
+            ),
+          };
         });
       },
 
@@ -70,8 +121,11 @@ export const useProductStore = create<State & Actions>()(
           let amount = 0;
           let total = 0;
           state.products.forEach((item) => {
-            amount += item.amount;
-            total += item.amount * item.price;
+            const itemAmount = isNumericStock(item.inStock)
+              ? Math.min(item.amount, item.inStock)
+              : item.amount;
+            amount += itemAmount;
+            total += itemAmount * item.price;
           });
 
           return {
@@ -86,16 +140,23 @@ export const useProductStore = create<State & Actions>()(
           const cartItem = state.products.find((item) => item.id === id);
 
           if (!cartItem) {
-            return { products: [...state.products] };
-          } else {
-            state.products.map((product) => {
-              if (product.id === cartItem.id) {
-                product.amount = amount;
-              }
-            });
+            return { products: state.products };
           }
 
-          return { products: [...state.products] };
+          const stockCap = isNumericStock(cartItem.inStock)
+            ? cartItem.inStock
+            : Infinity;
+          const clampedAmount = Number.isFinite(stockCap)
+            ? Math.max(1, Math.min(amount, stockCap))
+            : Math.max(1, amount);
+
+          return {
+            products: state.products.map((product) =>
+              product.id === id
+                ? { ...product, amount: clampedAmount }
+                : product
+            ),
+          };
         });
       },
     }),

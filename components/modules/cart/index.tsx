@@ -30,7 +30,18 @@ export const CartModule = () => {
           role="list"
           className="divide-y divide-gray-200 border-b border-t border-gray-200"
         >
-          {products.map((product) => (
+          {products.map((product) => {
+            const hasStockLimit =
+              typeof product.inStock === "number" &&
+              Number.isFinite(product.inStock);
+            const inStock = hasStockLimit ? product.inStock : undefined;
+            const isOutOfStock = inStock !== undefined && inStock <= 0;
+            const isAtStockLimit =
+              inStock !== undefined &&
+              inStock > 0 &&
+              product.amount >= inStock;
+
+            return (
             <li key={product.id} className="flex py-6 sm:py-10">
               <div className="flex-shrink-0">
                 <Image
@@ -82,7 +93,7 @@ export const CartModule = () => {
                 </div>
 
                 <p className="mt-4 flex space-x-2 text-sm text-gray-700">
-                  {1 ? (
+                  {!isOutOfStock ? (
                     <FaCheck
                       className="h-5 w-5 flex-shrink-0 text-green-500"
                       aria-hidden="true"
@@ -94,11 +105,18 @@ export const CartModule = () => {
                     />
                   )}
 
-                  <span>{1 ? "In stock" : `Ships in 3 days`}</span>
+                  <span>
+                    {isOutOfStock
+                      ? "Out of stock"
+                      : isAtStockLimit
+                      ? `Only ${inStock} left in stock`
+                      : "In stock"}
+                  </span>
                 </p>
               </div>
             </li>
-          ))}
+            );
+          })}
         </ul>
       </section>
 
