@@ -1,20 +1,28 @@
 import { ProductItem, SectionTitle } from "@/components";
 import apiClient from "@/lib/api";
+import Link from "next/link";
 import React from "react";
 import { sanitize } from "@/lib/sanitize";
 
 interface Props {
-  searchParams: { search: string };
+  searchParams: { search?: string; page?: string };
 }
 
 // sending api request for search results for a given search text
 const SearchPage = async ({ searchParams }: Props) => {
   const sp = await searchParams;
+  const requestedPage = Number(sp?.page);
+  const page =
+    Number.isInteger(requestedPage) && requestedPage >= 0 ? requestedPage : 0;
+  const pageSize = 20;
   let products = [];
+  let totalPages = 0;
 
   try {
     const data = await apiClient.get(
-      `/api/search?query=${sp?.search || ""}`
+      `/api/search?query=${encodeURIComponent(
+        sp?.search || ""
+      )}&page=${page}&size=${pageSize}`
     );
 
     if (!data.ok) {
@@ -22,12 +30,25 @@ const SearchPage = async ({ searchParams }: Props) => {
       products = [];
     } else {
       const result = await data.json();
-      products = Array.isArray(result) ? result : [];
+      products = Array.isArray(result)
+        ? result
+        : Array.isArray(result?.content)
+          ? result.content
+          : [];
+      totalPages =
+        typeof result?.totalPages === "number"
+          ? result.totalPages
+          : Array.isArray(result) && result.length > 0
+            ? 1
+            : 0;
     }
   } catch (error) {
     console.error('Error fetching search results:', error);
     products = [];
   }
+
+  const searchHref = (targetPage: number) =>
+    `/search?search=${encodeURIComponent(sp?.search || "")}&page=${targetPage}`;
 
   return (
     <div>
@@ -49,6 +70,27 @@ const SearchPage = async ({ searchParams }: Props) => {
             </h3>
           )}
         </div>
+        {totalPages > 1 && (
+          <div className="flex justify-center items-center gap-4 py-8">
+            {page > 0 ? (
+              <Link className="btn" href={searchHref(page - 1)}>
+                Previous
+              </Link>
+            ) : (
+              <span className="btn btn-disabled">Previous</span>
+            )}
+            <span>
+              Page {page + 1} of {totalPages}
+            </span>
+            {page + 1 < totalPages ? (
+              <Link className="btn" href={searchHref(page + 1)}>
+                Next
+              </Link>
+            ) : (
+              <span className="btn btn-disabled">Next</span>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

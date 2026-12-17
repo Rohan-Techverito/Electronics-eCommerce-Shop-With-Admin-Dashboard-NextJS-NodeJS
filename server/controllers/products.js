@@ -1,5 +1,10 @@
 const prisma = require("../utills/db"); // ✅ Use shared connection with SSL
-const { asyncHandler, handleServerError, AppError } = require("../utills/errorHandler");
+const { asyncHandler, AppError, notFoundError } = require("../utills/errorHandler");
+const {
+  parsePagination,
+  buildPaginatedResponse,
+} = require("../utills/pagination");
+const { searchProducts } = require("./search");
 
 // Security: Define whitelists for allowed filter types and operators
 const ALLOWED_FILTER_TYPES = ['price', 'rating', 'category', 'inStock', 'outOfStock'];
@@ -71,36 +76,17 @@ function buildSafeFilterObject(filterArray) {
 
 const getAllProducts = asyncHandler(async (request, response) => {
   const mode = request.query.mode || "";
-  
-  // checking if we are on the admin products page because we don't want to have filtering, sorting and pagination there
-  if(mode === "admin"){
-    const adminProducts = await prisma.product.findMany({});
-    return response.json(adminProducts);
-  } else {
-    const dividerLocation = request.url.indexOf("?");
-    let filterObj = {};
-    let sortObj = {};
-    let sortByValue = "defaultSort";
+  const isAdmin = mode === "admin";
 
-    // getting current page and size with validation (zero-based page, default size 20)
-    const pageParam = request.query.page;
-    const sizeParam = request.query.size;
-    const parsedPage = Number(pageParam);
-    const validatedPage =
-      pageParam !== undefined &&
-      pageParam !== "" &&
-      Number.isInteger(parsedPage) &&
-      parsedPage >= 0
-        ? parsedPage
-        : 0;
-    const parsedSize = Number(sizeParam);
-    const validatedSize =
-      sizeParam !== undefined &&
-      sizeParam !== "" &&
-      Number.isInteger(parsedSize) &&
-      parsedSize > 0
-        ? parsedSize
-        : 20;
+  // Shared zero-based pagination parsing (defaults to page 0, size 20)
+  const { page, size, skip, take } = parsePagination(request.query);
+
+  const dividerLocation = request.url.indexOf("?");
+  let filterObj = {};
+  let sortObj = {};
+  let sortByValue = "defaultSort";
+
+  if (!isAdmin) {
 
     if (dividerLocation !== -1) {
       const queryArray = request.url
@@ -174,15 +160,17 @@ const getAllProducts = asyncHandler(async (request, response) => {
       // Security: Build filter object using safe function
       filterObj = buildSafeFilterObject(filterArray);
     }
+  }
 
-    let whereClause = { ...filterObj };
+  let whereClause = { ...filterObj };
 
-    // Security: Handle category filter separately with validation
-    if (filterObj.category && filterObj.category.equals) {
-      delete whereClause.category;
-    }
+  // Security: Handle category filter separately with validation
+  if (filterObj.category && filterObj.category.equals) {
+    delete whereClause.category;
+  }
 
-    // Security: Build sort object safely
+  // Security: Build sort object safely
+  if (!isAdmin) {
     switch (sortByValue) {
       case "defaultSort":
         sortObj = {};
@@ -202,57 +190,48 @@ const getAllProducts = asyncHandler(async (request, response) => {
       default:
         sortObj = {};
     }
-
-    // Security: Handle category filter with proper validation
-    let finalWhere = whereClause;
-    if (filterObj.category && filterObj.category.equals) {
-      finalWhere = {
-        ...whereClause,
-        category: {
-          name: {
-            equals: filterObj.category.equals,
-          },
-        },
-      };
-    }
-
-    const [products, totalElements] = await Promise.all([
-      prisma.product.findMany({
-        skip: validatedPage * validatedSize,
-        take: validatedSize,
-        include: {
-          category: {
-            select: {
-              name: true,
-            },
-          },
-        },
-        where: finalWhere,
-        orderBy: sortObj,
-      }),
-      prisma.product.count({ where: finalWhere }),
-    ]);
-
-    return response.json({
-      content: products,
-      totalElements,
-      page: validatedPage,
-      size: validatedSize,
-    });
   }
-});
 
-const getAllProductsOld = asyncHandler(async (request, response) => {
-  const products = await prisma.product.findMany({
-    include: {
+  // Security: Handle category filter with proper validation
+  let finalWhere = whereClause;
+  if (filterObj.category && filterObj.category.equals) {
+    finalWhere = {
+      ...whereClause,
+      category: {
+        name: {
+          equals: filterObj.category.equals,
+        },
+      },
+    };
+  }
+
+  const where = isAdmin ? {} : finalWhere;
+  const orderBy = isAdmin ? {} : sortObj;
+  const findManyQuery = {
+    skip,
+    take,
+    where,
+    orderBy,
+  };
+
+  if (!isAdmin) {
+    findManyQuery.include = {
       category: {
         select: {
           name: true,
         },
       },
-    },
-  });
-  response.status(200).json(products);
+    };
+  }
+
+  const [products, totalElements] = await Promise.all([
+    prisma.product.findMany(findManyQuery),
+    prisma.product.count({ where }),
+  ]);
+
+  return response.json(
+    buildPaginatedResponse(products, totalElements, page, size)
+  );
 });
 
 const createProduct = asyncHandler(async (request, response) => {
@@ -335,7 +314,7 @@ const updateProduct = asyncHandler(async (request, response) => {
   });
 
   if (!existingProduct) {
-    throw new AppError("Product not found", 404);
+    throw notFoundError("Product");
   }
 
   // Updating found product
@@ -375,7 +354,7 @@ const deleteProduct = asyncHandler(async (request, response) => {
   });
 
   if (!existingProduct) {
-    throw new AppError("Product not found", 404);
+    throw notFoundError("Product");
   }
 
   // Check for related records in order_product table
@@ -397,33 +376,6 @@ const deleteProduct = asyncHandler(async (request, response) => {
   return response.status(204).send();
 });
 
-const searchProducts = asyncHandler(async (request, response) => {
-  const { query } = request.query;
-  
-  if (!query) {
-    throw new AppError("Query parameter is required", 400);
-  }
-
-  const products = await prisma.product.findMany({
-    where: {
-      OR: [
-        {
-          title: {
-            contains: query,
-          },
-        },
-        {
-          description: {
-            contains: query,
-          },
-        },
-      ],
-    },
-  });
-
-  return response.json(products);
-});
-
 const getProductById = asyncHandler(async (request, response) => {
   const { id } = request.params;
   
@@ -441,7 +393,7 @@ const getProductById = asyncHandler(async (request, response) => {
   });
   
   if (!product) {
-    throw new AppError("Product not found", 404);
+    throw notFoundError("Product");
   }
   
   return response.status(200).json(product);

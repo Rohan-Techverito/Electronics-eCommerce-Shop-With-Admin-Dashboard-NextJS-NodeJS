@@ -19,16 +19,47 @@ import { sanitize } from "@/lib/sanitize";
 
 const DashboardProductTable = () => {
   const [products, setProducts] = useState<Product[]>([]);
+  const [page, setPage] = useState(0);
+  const [totalPages, setTotalPages] = useState(0);
+  const pageSize = 20;
 
   useEffect(() => {
-    apiClient.get("/api/products?mode=admin", {cache: "no-store"})
+    let cancelled = false;
+
+    apiClient.get(`/api/products?mode=admin&page=${page}&size=${pageSize}`, {
+      cache: "no-store",
+    })
       .then((res) => {
         return res.json();
       })
       .then((data) => {
-        setProducts(data);
+        if (cancelled) return;
+        const content = Array.isArray(data)
+          ? data
+          : Array.isArray(data?.content)
+            ? data.content
+            : [];
+        setProducts(content);
+        setTotalPages(
+          typeof data?.totalPages === "number"
+            ? data.totalPages
+            : Array.isArray(data)
+              ? 1
+              : 0
+        );
+      })
+      .catch((error) => {
+        console.error("Error fetching products:", error);
+        if (!cancelled) {
+          setProducts([]);
+          setTotalPages(0);
+        }
       });
-  }, []);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [page]);
 
   return (
     <div className="w-full">
@@ -126,6 +157,27 @@ const DashboardProductTable = () => {
             </tr>
           </tfoot>
         </table>
+      </div>
+      <div className="flex justify-between items-center mt-4">
+        <button
+          type="button"
+          className="btn btn-sm"
+          disabled={page === 0}
+          onClick={() => setPage((current) => Math.max(0, current - 1))}
+        >
+          Previous
+        </button>
+        <span>
+          Page {totalPages > 0 ? page + 1 : 0} of {totalPages}
+        </span>
+        <button
+          type="button"
+          className="btn btn-sm"
+          disabled={page + 1 >= totalPages}
+          onClick={() => setPage((current) => current + 1)}
+        >
+          Next
+        </button>
       </div>
     </div>
   );

@@ -105,20 +105,45 @@ const DashboardProductDetails = ({ params }: DashboardProductDetailsProps) => {
 
   // fetching main product data including other product images
   const fetchProductData = async () => {
-    apiClient
-      .get(`/api/products/${id}`)
-      .then((res) => {
-        return res.json();
-      })
-      .then((data) => {
-        setProduct(data);
+    try {
+      const res = await apiClient.get(`/api/products/${id}`);
+
+      if (res.status === 404) {
+        const errorData = await res.json().catch(() => ({}));
+        toast.error(errorData.error || "Product not found");
+        router.push("/admin/products");
+        return;
+      }
+
+      if (!res.ok) {
+        toast.error("There was an error while fetching product");
+        return;
+      }
+
+      const data = await res.json();
+      setProduct(data);
+    } catch (error) {
+      console.error("Error fetching product:", error);
+      toast.error("There was an error while fetching product");
+      return;
+    }
+
+    try {
+      const imagesData = await apiClient.get(`/api/images/${id}`, {
+        cache: "no-store",
       });
 
-    const imagesData = await apiClient.get(`/api/images/${id}`, {
-      cache: "no-store",
-    });
-    const images = await imagesData.json();
-    setOtherImages((currentImages) => images);
+      if (!imagesData.ok) {
+        setOtherImages([]);
+        return;
+      }
+
+      const images = await imagesData.json();
+      setOtherImages(Array.isArray(images) ? images : []);
+    } catch (error) {
+      console.error("Error fetching product images:", error);
+      setOtherImages([]);
+    }
   };
 
   // fetching all product categories. It will be used for displaying categories in select category input
