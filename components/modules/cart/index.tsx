@@ -1,17 +1,62 @@
 "use client"
 
-import { useProductStore } from "@/app/_zustand/store";
+import {
+  getCartStockIssues,
+  useProductStore,
+} from "@/app/_zustand/store";
 import toast from "react-hot-toast";
 import Image from "next/image"
 import Link from "next/link";
-import { FaCheck, FaCircleQuestion, FaClock, FaXmark } from "react-icons/fa6";
+import { FaCheck, FaCircleQuestion, FaTriangleExclamation, FaXmark } from "react-icons/fa6";
 import QuantityInputCart from "@/components/QuantityInputCart";
 import { sanitize } from "@/lib/sanitize";
+import { useEffect } from "react";
+import apiClient from "@/lib/api";
 
 export const CartModule = () => {
 
-  const { products, removeFromCart, calculateTotals, total } =
+  const { products, removeFromCart, calculateTotals, total, updateCartStock } =
     useProductStore();
+
+  const stockIssues = getCartStockIssues(products);
+  const stockIssueById = new Map(
+    stockIssues.map((issue) => [issue.product.id, issue])
+  );
+  const hasStockIssue = stockIssues.length > 0;
+  const productIdsKey = products.map((product) => product.id).join(",");
+
+  // Refresh live stock from the server when the cart loads or its items change.
+  useEffect(() => {
+    if (!productIdsKey) return;
+    let cancelled = false;
+    const currentProducts = useProductStore.getState().products;
+
+    const refreshStock = async () => {
+      await Promise.all(
+        currentProducts.map(async (product) => {
+          try {
+            const response = await apiClient.get(`/api/products/${product.id}`);
+            if (!response.ok) return;
+            const data = await response.json();
+            if (!cancelled && data && typeof data.inStock === "number") {
+              updateCartStock(product.id, data.inStock);
+            }
+          } catch (error) {
+            console.error(
+              `Failed to refresh stock for product ${product.id}`,
+              error
+            );
+          }
+        })
+      );
+    };
+
+    refreshStock();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [productIdsKey, updateCartStock]);
 
   const handleRemoveItem = (id: string) => {
     removeFromCart(id);
@@ -30,7 +75,12 @@ export const CartModule = () => {
           role="list"
           className="divide-y divide-gray-200 border-b border-t border-gray-200"
         >
-          {products.map((product) => (
+          {products.map((product) => {
+            const stockIssue = stockIssueById.get(product.id);
+            const isOutOfStock = stockIssue?.outOfStock ?? false;
+            const isOverStock = stockIssue?.overStock ?? false;
+
+            return (
             <li key={product.id} className="flex py-6 sm:py-10">
               <div className="flex-shrink-0">
                 <Image
@@ -81,24 +131,38 @@ export const CartModule = () => {
                   </div>
                 </div>
 
-                <p className="mt-4 flex space-x-2 text-sm text-gray-700">
-                  {1 ? (
+                {isOutOfStock ? (
+                  <p className="mt-4 flex space-x-2 text-sm text-red-600">
+                    <FaTriangleExclamation
+                      className="h-5 w-5 flex-shrink-0 text-red-500"
+                      aria-hidden="true"
+                    />
+                    <span>Out of stock - please remove this item</span>
+                  </p>
+                ) : isOverStock ? (
+                  <p className="mt-4 flex space-x-2 text-sm text-red-600">
+                    <FaTriangleExclamation
+                      className="h-5 w-5 flex-shrink-0 text-red-500"
+                      aria-hidden="true"
+                    />
+                    <span>
+                      Only {product.stock} left in stock - reduce quantity to
+                      continue
+                    </span>
+                  </p>
+                ) : (
+                  <p className="mt-4 flex space-x-2 text-sm text-gray-700">
                     <FaCheck
                       className="h-5 w-5 flex-shrink-0 text-green-500"
                       aria-hidden="true"
                     />
-                  ) : (
-                    <FaClock
-                      className="h-5 w-5 flex-shrink-0 text-gray-300"
-                      aria-hidden="true"
-                    />
-                  )}
-
-                  <span>{1 ? "In stock" : `Ships in 3 days`}</span>
-                </p>
+                    <span>In stock</span>
+                  </p>
+                )}
               </div>
             </li>
-          ))}
+            );
+          })}
         </ul>
       </section>
 
@@ -170,12 +234,28 @@ export const CartModule = () => {
         </dl>
         {products.length > 0 && (
           <div className="mt-6">
-            <Link
-              href="/checkout"
-              className="block flex justify-center items-center w-full uppercase bg-white px-4 py-3 text-base border border-black border-gray-300 font-bold text-blue-600 shadow-sm hover:bg-black hover:bg-gray-100 focus:outline-none focus:ring-2"
-            >
-              <span>Checkout</span>
-            </Link>
+            {hasStockIssue ? (
+              <>
+                <button
+                  type="button"
+                  disabled
+                  className="block flex justify-center items-center w-full uppercase bg-gray-100 px-4 py-3 text-base border border-gray-300 font-bold text-gray-400 shadow-sm cursor-not-allowed"
+                >
+                  <span>Checkout</span>
+                </button>
+                <p className="mt-2 text-sm text-red-600">
+                  Some items in your cart are out of stock or exceed the
+                  available stock. Please update the quantities to continue.
+                </p>
+              </>
+            ) : (
+              <Link
+                href="/checkout"
+                className="block flex justify-center items-center w-full uppercase bg-white px-4 py-3 text-base border border-black border-gray-300 font-bold text-blue-600 shadow-sm hover:bg-black hover:bg-gray-100 focus:outline-none focus:ring-2"
+              >
+                <span>Checkout</span>
+              </Link>
+            )}
           </div>
         )}
       </section>

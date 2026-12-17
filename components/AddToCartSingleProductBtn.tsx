@@ -18,15 +18,37 @@ import toast from "react-hot-toast";
 
 
 const AddToCartSingleProductBtn = ({ product, quantityCount } : SingleProductBtnProps) => {
-  const { addToCart, calculateTotals } = useProductStore();
+  const { addToCart, calculateTotals, products } = useProductStore();
+  const inStock = Number(product?.inStock) || 0;
+  const cartItem = products.find((item) => item.id === product?.id.toString());
+  const remainingStock = Math.max(inStock - (cartItem?.amount || 0), 0);
+  const isDisabled = inStock <= 0 || remainingStock <= 0;
 
   const handleAddToCart = () => {
+    if (inStock <= 0) {
+      toast.error("This product is out of stock");
+      return;
+    }
+
+    if (remainingStock <= 0) {
+      toast.error(
+        `You already have all available stock of ${product.title} in your cart`
+      );
+      return;
+    }
+
+    if (quantityCount > remainingStock) {
+      toast.error(`Only ${remainingStock} more available in stock for ${product.title}`);
+      return;
+    }
+
     addToCart({
       id: product?.id.toString(),
       title: product?.title,
       price: product?.price,
       image: product?.mainImage,
-      amount: quantityCount
+      amount: quantityCount,
+      stock: inStock,
     });
     calculateTotals();
     toast.success("Product added to the cart");
@@ -34,7 +56,8 @@ const AddToCartSingleProductBtn = ({ product, quantityCount } : SingleProductBtn
   return (
     <button
       onClick={handleAddToCart}
-      className="btn w-[200px] text-lg border border-gray-300 border-1 font-normal bg-white text-blue-500 hover:bg-blue-500 hover:text-white hover:border-blue-500 hover:scale-110 transition-all uppercase ease-in max-[500px]:w-full"
+      disabled={isDisabled}
+      className="btn w-[200px] text-lg border border-gray-300 border-1 font-normal bg-white text-blue-500 hover:bg-blue-500 hover:text-white hover:border-blue-500 hover:scale-110 transition-all uppercase ease-in max-[500px]:w-full disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-white disabled:hover:text-blue-500 disabled:hover:border-gray-300 disabled:hover:scale-100"
     >
       Add to cart
     </button>
