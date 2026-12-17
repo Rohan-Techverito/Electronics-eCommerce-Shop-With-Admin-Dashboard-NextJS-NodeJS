@@ -1,86 +1,105 @@
-const { PrismaClient } = require("@prisma/client");
-const prisma = new PrismaClient();
+const prisma = require("../utills/db");
+const {
+  asyncHandler,
+  AppError,
+  notFoundError,
+} = require("../utills/errorHandler");
 
-async function getSingleProductImages(request, response) {
+const getSingleProductImages = asyncHandler(async (request, response) => {
   const { id } = request.params;
+
+  if (!id) {
+    throw new AppError("Product ID is required", 400);
+  }
+
+  const product = await prisma.product.findUnique({
+    where: { id },
+  });
+
+  if (!product) {
+    throw notFoundError("Product");
+  }
+
   const images = await prisma.image.findMany({
     where: { productID: id },
   });
-  if (!images) {
-    return response.json({ error: "Images not found" }, { status: 404 });
+
+  return response.json(Array.isArray(images) ? images : []);
+});
+
+const createImage = asyncHandler(async (request, response) => {
+  const { productID, image } = request.body;
+
+  if (!productID) {
+    throw new AppError("Missing required field: productID", 400);
   }
-  return response.json(images);
-}
 
-async function createImage(request, response) {
-  try {
-    const { productID, image } = request.body;
-    const createImage = await prisma.image.create({
-      data: {
-        productID,
-        image,
-      },
-    });
-    return response.status(201).json(createImage);
-  } catch (error) {
-    console.error("Error creating image:", error);
-    return response.status(500).json({ error: "Error creating image" });
+  const product = await prisma.product.findUnique({
+    where: { id: productID },
+  });
+
+  if (!product) {
+    throw notFoundError("Product");
   }
-}
 
-async function updateImage(request, response) {
-  try {
-    const { id } = request.params; // Getting product id from params
-    const { productID, image } = request.body;
+  const createdImage = await prisma.image.create({
+    data: {
+      productID,
+      image,
+    },
+  });
 
-    // Checking whether photo exists for the given product id
-    const existingImage = await prisma.image.findFirst({
-      where: {
-        productID: id, // Finding photo with a product id
-      },
-    });
+  return response.status(201).json(createdImage);
+});
 
-    // if photo doesn't exist, return coresponding status code
-    if (!existingImage) {
-      return response
-        .status(404)
-        .json({ error: "Image not found for the provided productID" });
-    }
+const updateImage = asyncHandler(async (request, response) => {
+  const { id } = request.params;
+  const { productID, image } = request.body;
 
-    // Updating photo using coresponding imageID
-    const updatedImage = await prisma.image.update({
-      where: {
-        imageID: existingImage.imageID, // Using imageID of the found existing image
-      },
-      data: {
-        productID: productID,
-        image: image,
-      },
-    });
+  const existingImage = await prisma.image.findFirst({
+    where: {
+      productID: id,
+    },
+  });
 
-    return response.json(updatedImage);
-  } catch (error) {
-    console.error("Error updating image:", error);
-    return response.status(500).json({ error: "Error updating image" });
+  if (!existingImage) {
+    throw notFoundError("Image");
   }
-}
 
-async function deleteImage(request, response) {
-  try {
-    const { id } = request.params;
-    await prisma.image.deleteMany({
-      where: {
-        productID: String(id), // Converting id to string
-      },
-    });
-    return response.status(204).send();
-  } catch (error) {
-    console.error("Error deleting image:", error);
-    return response.status(500).json({ error: "Error deleting image" });
+  const updatedImage = await prisma.image.update({
+    where: {
+      imageID: existingImage.imageID,
+    },
+    data: {
+      productID: productID,
+      image: image,
+    },
+  });
+
+  return response.json(updatedImage);
+});
+
+const deleteImage = asyncHandler(async (request, response) => {
+  const { id } = request.params;
+
+  const existingImages = await prisma.image.findMany({
+    where: {
+      productID: String(id),
+    },
+  });
+
+  if (!Array.isArray(existingImages) || existingImages.length === 0) {
+    throw notFoundError("Image");
   }
-}
 
+  await prisma.image.deleteMany({
+    where: {
+      productID: String(id),
+    },
+  });
 
+  return response.status(204).send();
+});
 
 module.exports = {
   getSingleProductImages,

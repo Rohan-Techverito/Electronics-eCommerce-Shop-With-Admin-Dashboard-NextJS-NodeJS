@@ -1,35 +1,46 @@
-const { PrismaClient } = require('@prisma/client');
-const prisma = new PrismaClient();
+const prisma = require("../utills/db");
+const { asyncHandler, AppError } = require("../utills/errorHandler");
+const {
+  parsePagination,
+  buildPaginatedResponse,
+} = require("../utills/pagination");
 
-async function searchProducts(request, response) {
-    try {
-        const { query } = request.query;
-        if (!query) {
-            return response.status(400).json({ error: "Query parameter is required" });
-        }
+const searchProducts = asyncHandler(async (request, response) => {
+  const { query } = request.query;
 
-        const products = await prisma.product.findMany({
-            where: {
-                OR: [
-                    {
-                        title: {
-                            contains: query
-                        }
-                    },
-                    {
-                        description: {
-                            contains: query
-                        }
-                    }
-                ]
-            }
-        });
+  if (!query) {
+    throw new AppError("Query parameter is required", 400);
+  }
 
-        return response.json(products);
-    } catch (error) {
-        console.error("Error searching products:", error);
-        return response.status(500).json({ error: "Error searching products" });
-    }
-}
+  const { page, size, skip, take } = parsePagination(request.query);
+
+  const where = {
+    OR: [
+      {
+        title: {
+          contains: query,
+        },
+      },
+      {
+        description: {
+          contains: query,
+        },
+      },
+    ],
+  };
+
+  const [products, totalElements] = await Promise.all([
+    prisma.product.findMany({
+      where,
+      skip,
+      take,
+    }),
+    prisma.product.count({ where }),
+  ]);
+
+  return response.json(
+    buildPaginatedResponse(products, totalElements, page, size)
+  );
+});
 
 module.exports = { searchProducts };

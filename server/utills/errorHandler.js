@@ -135,6 +135,9 @@ const handleServerError = (error, res, context = "") => {
   });
 };
 
+// Shared not-found error helper
+const notFoundError = (resource) => new AppError(`${resource} not found`, 404);
+
 // Async wrapper for server functions
 const asyncHandler = (fn) => {
   return (req, res, next) => {
@@ -152,5 +155,6 @@ module.exports = {
   handlePrismaError,
   getStatusCodeFromPrismaError,
   handleServerError,
+  notFoundError,
   asyncHandler,
 };

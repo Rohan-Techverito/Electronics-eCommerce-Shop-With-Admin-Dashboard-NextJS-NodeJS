@@ -1,5 +1,5 @@
 const prisma = require("../utills/db"); // ✅ Use shared connection
-const { asyncHandler, AppError } = require("../utills/errorHandler");
+const { asyncHandler, AppError, notFoundError } = require("../utills/errorHandler");
 
 const getProductBySlug = asyncHandler(async (request, response) => {
   const { slug } = request.params;
@@ -18,7 +18,7 @@ const getProductBySlug = asyncHandler(async (request, response) => {
   });
 
   if (!product) {
-    throw new AppError("Product not found", 404);
+    throw notFoundError("Product");
   }
 
   return response.status(200).json(product);
