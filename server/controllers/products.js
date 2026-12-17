@@ -82,9 +82,25 @@ const getAllProducts = asyncHandler(async (request, response) => {
     let sortObj = {};
     let sortByValue = "defaultSort";
 
-    // getting current page with validation
-    const page = Number(request.query.page);
-    const validatedPage = (page && page > 0) ? page : 1;
+    // getting current page and size with validation (zero-based page, default size 20)
+    const pageParam = request.query.page;
+    const sizeParam = request.query.size;
+    const parsedPage = Number(pageParam);
+    const validatedPage =
+      pageParam !== undefined &&
+      pageParam !== "" &&
+      Number.isInteger(parsedPage) &&
+      parsedPage >= 0
+        ? parsedPage
+        : 0;
+    const parsedSize = Number(sizeParam);
+    const validatedSize =
+      sizeParam !== undefined &&
+      sizeParam !== "" &&
+      Number.isInteger(parsedSize) &&
+      parsedSize > 0
+        ? parsedSize
+        : 20;
 
     if (dividerLocation !== -1) {
       const queryArray = request.url
@@ -187,12 +203,23 @@ const getAllProducts = asyncHandler(async (request, response) => {
         sortObj = {};
     }
 
-    let products;
+    // Security: Handle category filter with proper validation
+    let finalWhere = whereClause;
+    if (filterObj.category && filterObj.category.equals) {
+      finalWhere = {
+        ...whereClause,
+        category: {
+          name: {
+            equals: filterObj.category.equals,
+          },
+        },
+      };
+    }
 
-    if (Object.keys(filterObj).length === 0) {
-      products = await prisma.product.findMany({
-        skip: (validatedPage - 1) * 10,
-        take: 12,
+    const [products, totalElements] = await Promise.all([
+      prisma.product.findMany({
+        skip: validatedPage * validatedSize,
+        take: validatedSize,
         include: {
           category: {
             select: {
@@ -200,49 +227,18 @@ const getAllProducts = asyncHandler(async (request, response) => {
             },
           },
         },
+        where: finalWhere,
         orderBy: sortObj,
-      });
-    } else {
-      // Security: Handle category filter with proper validation
-      if (filterObj.category && filterObj.category.equals) {
-        products = await prisma.product.findMany({
-          skip: (validatedPage - 1) * 10,
-          take: 12,
-          include: {
-            category: {
-              select: {
-                name: true,
-              },
-            },
-          },
-          where: {
-            ...whereClause,
-            category: {
-              name: {
-                equals: filterObj.category.equals,
-              },
-            },
-          },
-          orderBy: sortObj,
-        });
-      } else {
-        products = await prisma.product.findMany({
-          skip: (validatedPage - 1) * 10,
-          take: 12,
-          include: {
-            category: {
-              select: {
-                name: true,
-              },
-            },
-          },
-          where: whereClause,
-          orderBy: sortObj,
-        });
-      }
-    }
+      }),
+      prisma.product.count({ where: finalWhere }),
+    ]);
 
-    return response.json(products);
+    return response.json({
+      content: products,
+      totalElements,
+      page: validatedPage,
+      size: validatedSize,
+    });
   }
 });
 
@@ -370,6 +366,16 @@ const deleteProduct = asyncHandler(async (request, response) => {
 
   if (!id) {
     throw new AppError("Product ID is required", 400);
+  }
+
+  const existingProduct = await prisma.product.findUnique({
+    where: {
+      id,
+    },
+  });
+
+  if (!existingProduct) {
+    throw new AppError("Product not found", 404);
   }
 
   // Check for related records in order_product table

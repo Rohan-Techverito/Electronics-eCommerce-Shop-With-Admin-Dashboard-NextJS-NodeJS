@@ -1,21 +1,27 @@
 const prisma = require("../utills/db"); // ✅ Use shared connection
+const { asyncHandler, AppError } = require("../utills/errorHandler");
 
-async function getProductBySlug(request, response) {
+const getProductBySlug = asyncHandler(async (request, response) => {
   const { slug } = request.params;
-  const product = await prisma.product.findMany({
+
+  if (!slug) {
+    throw new AppError("Product slug is required", 400);
+  }
+
+  const product = await prisma.product.findUnique({
     where: {
       slug: slug,
     },
     include: {
-      category: true
+      category: true,
     },
   });
 
-  const foundProduct = product[0]; // Assuming there's only one product with that slug
-  if (!foundProduct) {
-    return response.status(404).json({ error: "Product not found" });
+  if (!product) {
+    throw new AppError("Product not found", 404);
   }
-  return response.status(200).json(foundProduct);
-}
+
+  return response.status(200).json(product);
+});
 
 module.exports = { getProductBySlug };

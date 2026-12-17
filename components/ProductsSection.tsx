@@ -25,8 +25,12 @@ const ProductsSection = async () => {
       products = [];
     } else {
       const result = await data.json();
-      // Ensure products is an array
-      products = Array.isArray(result) ? result : [];
+      // Support both paginated response wrapper and plain array
+      products = Array.isArray(result)
+        ? result
+        : Array.isArray(result?.content)
+          ? result.content
+          : [];
     }
   } catch (error) {
     console.error('Error fetching products:', error);

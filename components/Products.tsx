@@ -17,6 +17,7 @@ const Products = async ({ params, searchParams }: { params: { slug?: string[] },
   const inStockNum = searchParams?.inStock === "true" ? 1 : 0;
   const outOfStockNum = searchParams?.outOfStock === "true" ? 1 : 0;
   const page = searchParams?.page ? Number(searchParams?.page) : 1;
+  const apiPage = Math.max(0, page - 1);
 
   let stockMode: string = "lte";
   
@@ -50,7 +51,7 @@ const Products = async ({ params, searchParams }: { params: { slug?: string[] },
         params?.slug?.length! > 0
           ? `filters[category][$equals]=${params?.slug}&`
           : ""
-      }sort=${searchParams?.sort}&page=${page}`
+      }sort=${searchParams?.sort}&page=${apiPage}`
     );
 
     if (!data.ok) {
@@ -58,7 +59,11 @@ const Products = async ({ params, searchParams }: { params: { slug?: string[] },
       products = [];
     } else {
       const result = await data.json();
-      products = Array.isArray(result) ? result : [];
+      products = Array.isArray(result)
+        ? result
+        : Array.isArray(result?.content)
+          ? result.content
+          : [];
     }
   } catch (error) {
     console.error('Error fetching products:', error);
