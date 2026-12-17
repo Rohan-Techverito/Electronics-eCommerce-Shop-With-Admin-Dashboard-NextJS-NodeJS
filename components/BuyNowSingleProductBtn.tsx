@@ -19,15 +19,37 @@ const BuyNowSingleProductBtn = ({
   quantityCount,
 }: SingleProductBtnProps) => {
   const router = useRouter();
-  const { addToCart, calculateTotals } = useProductStore();
+  const { addToCart, calculateTotals, products } = useProductStore();
+  const inStock = Number(product?.inStock) || 0;
+  const cartItem = products.find((item) => item.id === product?.id.toString());
+  const remainingStock = Math.max(inStock - (cartItem?.amount || 0), 0);
+  const isDisabled = inStock <= 0 || remainingStock <= 0;
 
   const handleAddToCart = () => {
+    if (inStock <= 0) {
+      toast.error("This product is out of stock");
+      return;
+    }
+
+    if (remainingStock <= 0) {
+      toast.error(
+        `You already have all available stock of ${product.title} in your cart`
+      );
+      return;
+    }
+
+    if (quantityCount > remainingStock) {
+      toast.error(`Only ${remainingStock} more available in stock for ${product.title}`);
+      return;
+    }
+
     addToCart({
       id: product?.id.toString(),
       title: product?.title,
       price: product?.price,
       image: product?.mainImage,
       amount: quantityCount,
+      stock: inStock,
     });
     calculateTotals();
     toast.success("Product added to the cart");
@@ -36,7 +58,8 @@ const BuyNowSingleProductBtn = ({
   return (
     <button
       onClick={handleAddToCart}
-      className="btn w-[200px] text-lg border border-blue-500 hover:border-blue-500 border-1 font-normal bg-blue-500 text-white hover:bg-white hover:scale-110 hover:text-blue-500 transition-all uppercase ease-in max-[500px]:w-full"
+      disabled={isDisabled}
+      className="btn w-[200px] text-lg border border-blue-500 hover:border-blue-500 border-1 font-normal bg-blue-500 text-white hover:bg-white hover:scale-110 hover:text-blue-500 transition-all uppercase ease-in max-[500px]:w-full disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-blue-500 disabled:hover:text-white disabled:hover:scale-100"
     >
       Buy Now
     </button>

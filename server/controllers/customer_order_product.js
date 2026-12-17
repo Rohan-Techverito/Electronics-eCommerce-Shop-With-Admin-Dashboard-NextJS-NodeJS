@@ -16,31 +16,65 @@ const createOrderProduct = asyncHandler(async (request, response) => {
     throw new AppError("Valid quantity is required", 400);
   }
 
-  // Verify that the customer order exists
-  const existingOrder = await prisma.customer_order.findUnique({
-    where: { id: customerOrderId }
-  });
-
-  if (!existingOrder) {
-    throw new AppError("Customer order not found", 404);
+  const requestedQuantity = parseInt(quantity, 10);
+  if (!Number.isInteger(requestedQuantity) || requestedQuantity <= 0) {
+    throw new AppError("Valid quantity is required", 400);
   }
 
-  // Verify that the product exists
-  const existingProduct = await prisma.product.findUnique({
-    where: { id: productId }
-  });
+  const orderProduct = await prisma.$transaction(async (tx) => {
+    // Verify that the customer order exists
+    const existingOrder = await tx.customer_order.findUnique({
+      where: { id: customerOrderId }
+    });
 
-  if (!existingProduct) {
-    throw new AppError("Product not found", 404);
-  }
-
-  // Create the order product
-  const orderProduct = await prisma.customer_order_product.create({
-    data: {
-      customerOrderId: customerOrderId,
-      productId: productId,
-      quantity: parseInt(quantity)
+    if (!existingOrder) {
+      throw new AppError("Customer order not found", 404);
     }
+
+    // Lock the product row so concurrent requests cannot both pass stale stock checks
+    await tx.$queryRaw`SELECT id FROM Product WHERE id = ${productId} FOR UPDATE`;
+
+    // Verify that the product exists and is in stock
+    const existingProduct = await tx.product.findUnique({
+      where: { id: productId }
+    });
+
+    if (!existingProduct) {
+      throw new AppError("Product not found", 404);
+    }
+
+    if (!existingProduct.inStock || existingProduct.inStock <= 0) {
+      throw new AppError(
+        `Product "${existingProduct.title}" is out of stock`,
+        400
+      );
+    }
+
+    // Account for any quantity already ordered for this order and product
+    const existingOrderProducts = await tx.customer_order_product.findMany({
+      where: { customerOrderId, productId }
+    });
+    const alreadyOrderedQuantity = existingOrderProducts.reduce(
+      (total, row) => total + (row.quantity || 0),
+      0
+    );
+    const remainingStock = existingProduct.inStock - alreadyOrderedQuantity;
+
+    if (requestedQuantity > remainingStock) {
+      throw new AppError(
+        `Only ${Math.max(remainingStock, 0)} available in stock for product "${existingProduct.title}"`,
+        400
+      );
+    }
+
+    // Create the order product
+    return tx.customer_order_product.create({
+      data: {
+        customerOrderId: customerOrderId,
+        productId: productId,
+        quantity: requestedQuantity
+      }
+    });
   });
 
   return response.status(201).json(orderProduct);
@@ -54,30 +88,80 @@ const updateProductOrder = asyncHandler(async (request, response) => {
     throw new AppError("Order product ID is required", 400);
   }
 
-  const existingOrder = await prisma.customer_order_product.findUnique({
-    where: {
-      id: id
-    }
-  });
-
-  if (!existingOrder) {
-    throw new AppError("Order product not found", 404);
-  }
-
   // Validate quantity if provided
   if (quantity !== undefined && quantity <= 0) {
     throw new AppError("Quantity must be greater than 0", 400);
   }
 
-  const updatedOrder = await prisma.customer_order_product.update({
-    where: {
-      id: existingOrder.id
-    },
-    data: {
-      customerOrderId: customerOrderId || existingOrder.customerOrderId,
-      productId: productId || existingOrder.productId,
-      quantity: quantity !== undefined ? quantity : existingOrder.quantity
+  const updatedOrder = await prisma.$transaction(async (tx) => {
+    const existingOrder = await tx.customer_order_product.findUnique({
+      where: {
+        id: id
+      }
+    });
+
+    if (!existingOrder) {
+      throw new AppError("Order product not found", 404);
     }
+
+    const nextCustomerOrderId = customerOrderId || existingOrder.customerOrderId;
+    const nextProductId = productId || existingOrder.productId;
+    const nextQuantity =
+      quantity !== undefined
+        ? parseInt(quantity, 10)
+        : existingOrder.quantity;
+
+    // Apply the same stock validation when a new quantity is supplied
+    if (quantity !== undefined) {
+      if (!Number.isInteger(nextQuantity) || nextQuantity <= 0) {
+        throw new AppError("Quantity must be greater than 0", 400);
+      }
+
+      await tx.$queryRaw`SELECT id FROM Product WHERE id = ${nextProductId} FOR UPDATE`;
+
+      const product = await tx.product.findUnique({
+        where: { id: nextProductId }
+      });
+
+      if (!product) {
+        throw new AppError("Product not found", 404);
+      }
+
+      if (!product.inStock || product.inStock <= 0) {
+        throw new AppError(`Product "${product.title}" is out of stock`, 400);
+      }
+
+      const otherOrderProducts = await tx.customer_order_product.findMany({
+        where: {
+          customerOrderId: nextCustomerOrderId,
+          productId: nextProductId,
+          id: { not: existingOrder.id }
+        }
+      });
+      const alreadyOrderedQuantity = otherOrderProducts.reduce(
+        (total, row) => total + (row.quantity || 0),
+        0
+      );
+      const remainingStock = product.inStock - alreadyOrderedQuantity;
+
+      if (nextQuantity > remainingStock) {
+        throw new AppError(
+          `Only ${Math.max(remainingStock, 0)} available in stock for product "${product.title}"`,
+          400
+        );
+      }
+    }
+
+    return tx.customer_order_product.update({
+      where: {
+        id: existingOrder.id
+      },
+      data: {
+        customerOrderId: nextCustomerOrderId,
+        productId: nextProductId,
+        quantity: nextQuantity
+      }
+    });
   });
 
   return response.json(updatedOrder);

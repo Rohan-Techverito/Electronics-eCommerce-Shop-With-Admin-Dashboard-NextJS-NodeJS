@@ -25,8 +25,9 @@ const CheckoutPage = () => {
   });
   
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const { products, total, clearCart } = useProductStore();
+  const { products, total, clearCart, updateCartStock } = useProductStore();
   const router = useRouter();
+  const productIdsKey = products.map((product) => product.id).join("");
 
   // Add validation functions that match server requirements
   const validateForm = () => {
@@ -87,6 +88,52 @@ const CheckoutPage = () => {
     return errors;
   };
 
+  const validateStock = async (): Promise<boolean> => {
+    const issues: string[] = [];
+
+    for (const item of products) {
+      try {
+        const response = await apiClient.get(`/api/products/${item.id}`);
+        if (!response.ok) {
+          toast.error(`Could not verify stock for ${item.title}. Please try again.`);
+          return false;
+        }
+
+        const currentProduct = await response.json();
+        const availableStock =
+          typeof currentProduct?.inStock === "number"
+            ? Math.max(0, currentProduct.inStock)
+            : 0;
+
+        // Keep the cart in sync with the latest stock from the server
+        updateCartStock(item.id, availableStock);
+
+        if (!item.amount || item.amount <= 0) {
+          issues.push(`${item.title}: quantity must be greater than 0`);
+        } else if (item.amount > availableStock) {
+          if (availableStock <= 0) {
+            issues.push(`${item.title} is out of stock (0 available)`);
+          } else {
+            issues.push(
+              `${item.title}: only ${availableStock} available (requested ${item.amount})`
+            );
+          }
+        }
+      } catch (error) {
+        console.error(`Failed to validate stock for product ${item.id}`, error);
+        toast.error(`Could not verify stock for ${item.title}. Please try again.`);
+        return false;
+      }
+    }
+
+    if (issues.length > 0) {
+      issues.forEach((issue) => toast.error(issue));
+      return false;
+    }
+
+    return true;
+  };
+
   const makePurchase = async () => {
     // Client-side validation first
     const validationErrors = validateForm();
@@ -125,6 +172,11 @@ const CheckoutPage = () => {
     setIsSubmitting(true);
 
     try {
+      const stockIsValid = await validateStock();
+      if (!stockIsValid) {
+        return;
+      }
+
       console.log("🚀 Starting order creation...");
       
       // Get user ID if logged in
@@ -269,7 +321,9 @@ const CheckoutPage = () => {
       console.error("💥 Error in makePurchase:", error);
       
       // Handle server validation errors
-      if (error.response?.status === 400) {
+      if (error?.status === 400) {
+        toast.error(error.message || "Validation failed");
+      } else if (error.response?.status === 400) {
         console.log(" Handling 400 error...");
         try {
           const errorData = await error.response.json();
@@ -318,9 +372,30 @@ const CheckoutPage = () => {
       console.log("📡 Product order response:", response);
       
       if (!response.ok) {
-        const errorText = await response.text();
-        console.error("❌ Product order failed:", response.status, errorText);
-        throw new Error(`Product order failed: ${response.status}`);
+        let serverMessage = "";
+        try {
+          const errorText = await response.text();
+          if (errorText) {
+            try {
+              const errorData = JSON.parse(errorText);
+              serverMessage =
+                errorData?.error ||
+                errorData?.message ||
+                (typeof errorData?.details === "string" ? errorData.details : "") ||
+                "";
+            } catch {
+              serverMessage = errorText;
+            }
+          }
+        } catch (readError) {
+          console.error("❌ Could not read product order error body:", readError);
+        }
+
+        const message = serverMessage || `Product order failed: ${response.status}`;
+        console.error("❌ Product order failed:", response.status, message);
+        const productOrderError = new Error(message) as Error & { status?: number };
+        productOrderError.status = response.status;
+        throw productOrderError;
       }
 
       const data = await response.json();
@@ -338,6 +413,39 @@ const CheckoutPage = () => {
       router.push("/cart");
     }
   }, []);
+
+  // Refresh live stock from the server when checkout loads or cart items change.
+  useEffect(() => {
+    if (!productIdsKey) return;
+    let cancelled = false;
+    const currentProducts = useProductStore.getState().products;
+
+    const refreshStock = async () => {
+      await Promise.all(
+        currentProducts.map(async (product) => {
+          try {
+            const response = await apiClient.get(`/api/products/${product.id}`);
+            if (!response.ok) return;
+            const data = await response.json();
+            if (!cancelled && data && typeof data.inStock === "number") {
+              updateCartStock(product.id, data.inStock);
+            }
+          } catch (error) {
+            console.error(
+              `Failed to refresh stock for product ${product.id}`,
+              error
+            );
+          }
+        })
+      );
+    };
+
+    refreshStock();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [productIdsKey, updateCartStock]);
 
   return (
     <div className="bg-white">
