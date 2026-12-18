@@ -7,6 +7,16 @@ export const registrationSchema = z.object({
   password: commonValidations.password,
 });
 
+// Registration form schema with matching password confirmation
+export const registrationFormSchema = registrationSchema
+  .extend({
+    confirmPassword: z.string().min(1, "Please confirm your password"),
+  })
+  .refine((data) => data.password === data.confirmPassword, {
+    message: "Passwords do not match",
+    path: ["confirmPassword"],
+  });
+
 // Login schema (for future use)
 export const loginSchema = z.object({
   email: commonValidations.email,

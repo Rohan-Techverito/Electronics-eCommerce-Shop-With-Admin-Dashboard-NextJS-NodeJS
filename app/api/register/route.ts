@@ -6,19 +6,27 @@ import { registrationSchema } from "@/utils/schema";
 import { sanitizeInput, commonValidations } from "@/utils/validation";
 import { handleApiError, AppError } from "@/utils/errorHandler";
 
+const getClientIp = (request: Request): string => {
+  const forwardedFor = request.headers.get("x-forwarded-for");
+  if (forwardedFor) {
+    const firstForwarded = forwardedFor.split(",")[0]?.trim().toLowerCase();
+    if (firstForwarded) {
+      return firstForwarded;
+    }
+  }
+
+  const realIp = request.headers.get("x-real-ip")?.trim().toLowerCase();
+  return realIp || "unknown";
+};
+
 export const POST = async (request: Request) => {
   try {
-    // Get client IP for rate limiting
-    const clientIP = request.headers.get("x-forwarded-for") || 
-                    request.headers.get("x-real-ip") || 
-                    "unknown";
-
-    // Check rate limit
-    if (!commonValidations.checkRateLimit(clientIP, 5, 15 * 60 * 1000)) {
-      throw new AppError("Too many registration attempts. Please try again later.", 429);
+    let body: unknown;
+    try {
+      body = await sanitizeInput.validateJsonInput(request);
+    } catch {
+      throw new AppError("Invalid JSON format", 400);
     }
-
-    const body = await sanitizeInput.validateJsonInput(request);
 
     const validationResult = registrationSchema.safeParse(body);
     
@@ -28,7 +36,12 @@ export const POST = async (request: Request) => {
 
     const { email, password } = validationResult.data;
 
-    const existingUser = await prisma.user.findFirst({ 
+    const clientIP = getClientIp(request);
+    if (!commonValidations.checkRateLimit(`register:${clientIP}:${email}`, 5, 15 * 60 * 1000)) {
+      throw new AppError("Too many registration attempts. Please try again later.", 429);
+    }
+
+    const existingUser = await prisma.user.findUnique({ 
       where: { email } 
     });
 
@@ -39,14 +52,22 @@ export const POST = async (request: Request) => {
     const hashedPassword = await bcrypt.hash(password, 14);
 
     // Create user with proper error handling
-    const newUser = await prisma.user.create({
-      data: {
-        id: nanoid(),
-        email,
-        password: hashedPassword,
-        role: "user",
-      },
-    });
+    let newUser;
+    try {
+      newUser = await prisma.user.create({
+        data: {
+          id: nanoid(),
+          email,
+          password: hashedPassword,
+          role: "user",
+        },
+      });
+    } catch (error: any) {
+      if (error && typeof error === "object" && "code" in error && error.code === "P2002") {
+        throw new AppError("Email is already in use", 400);
+      }
+      throw error;
+    }
 
     // Return success response without sensitive data
     return new NextResponse(
