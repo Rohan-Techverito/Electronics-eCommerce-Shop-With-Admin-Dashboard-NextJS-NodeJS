@@ -5,11 +5,11 @@ export const commonValidations = {
   // Email validation with comprehensive checks
   email: z
     .string()
+    .trim()
+    .toLowerCase()
     .min(1, "Email is required")
     .max(254, "Email must be no more than 254 characters")
     .email("Please provide a valid email address")
-    .toLowerCase()
-    .trim()
     .refine(
       (email) => {
 

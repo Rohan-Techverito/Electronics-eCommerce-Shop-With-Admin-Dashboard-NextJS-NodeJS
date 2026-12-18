@@ -1,51 +1,50 @@
 "use client";
 import { CustomButton, SectionTitle } from "@/components";
+import { registrationFormSchema } from "@/utils/schema";
 import { useSession } from "next-auth/react";
-import Image from "next/image";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import React, { useEffect, useState } from "react";
 import toast from "react-hot-toast";
 
 const RegisterPage = () => {
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [error, setError] = useState("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const router = useRouter();
-  const { data: session, status: sessionStatus } = useSession();
+  const { status: sessionStatus } = useSession();
 
   useEffect(() => {
-    // chechking if user has already registered redirect to home page
+    // checking if user has already registered redirect to home page
     if (sessionStatus === "authenticated") {
       router.replace("/");
     }
   }, [sessionStatus, router]);
 
-  const isValidEmail = (email: string) => {
-    const emailRegex = /^[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}$/i;
-    return emailRegex.test(email);
-  };
-  
-  const handleSubmit = async (e: any) => {
+  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    const email = e.target[2].value;
-    const password = e.target[3].value;
-    const confirmPassword = e.target[4].value;
+    if (isSubmitting) return;
 
-    if (!isValidEmail(email)) {
-      setError("Email is invalid");
-      toast.error("Email is invalid");
+    const validationResult = registrationFormSchema.safeParse({
+      email,
+      password,
+      confirmPassword,
+    });
+
+    if (!validationResult.success) {
+      const message =
+        validationResult.error.errors[0]?.message || "Please check your input";
+      setError(message);
+      toast.error(message);
       return;
     }
 
-    if (!password || password.length < 8) {
-      setError("Password must be 8 characters long");
-      toast.error("Password must be 8 characters long");
-      return;
-    }
+    const { email: normalizedEmail, password: validatedPassword } = validationResult.data;
 
-    if (confirmPassword !== password) {
-      setError("Passwords are not equal");
-      toast.error("Passwords are not equal");
-      return;
-    }
+    setIsSubmitting(true);
+    setError("");
 
     try {
       // sending API request for registering user
@@ -55,37 +54,46 @@ const RegisterPage = () => {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          email,
-          password,
+          email: normalizedEmail,
+          password: validatedPassword,
         }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
 
       if (res.ok) {
+        setEmail("");
+        setPassword("");
+        setConfirmPassword("");
         setError("");
         toast.success("Registration successful");
         router.push("/login");
       } else {
+        let errorMessage = "Registration failed";
+
         // Handle different types of errors
-        if (data.details && Array.isArray(data.details)) {
-          // Validation errors
-          const errorMessage = data.details.map((err: any) => err.message).join(", ");
-          setError(errorMessage);
-          toast.error(errorMessage);
+        if (Array.isArray(data.details)) {
+          const details = data.details
+            .map((err: { message?: string }) => err?.message)
+            .filter(Boolean)
+            .join(", ");
+          if (details) errorMessage = details;
+        } else if (typeof data.details === "string" && data.details) {
+          errorMessage = data.details;
         } else if (data.error) {
-          // General errors
-          setError(data.error);
-          toast.error(data.error);
-        } else {
-          setError("Registration failed");
-          toast.error("Registration failed");
+          errorMessage = data.error;
         }
+
+        setError(errorMessage);
+        toast.error(errorMessage);
       }
     } catch (error) {
-      toast.error("Error, try again");
-      setError("Error, try again");
       console.log(error);
+      const message = "Error, try again";
+      setError(message);
+      toast.error(message);
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -104,43 +112,7 @@ const RegisterPage = () => {
 
         <div className="mt-5 sm:mx-auto sm:w-full sm:max-w-[480px]">
           <div className="bg-white px-6 py-12 shadow sm:rounded-lg sm:px-12">
-            <form className="space-y-6" onSubmit={handleSubmit}>
-              <div>
-                <label
-                  htmlFor="name"
-                  className="block text-sm font-medium leading-6 text-gray-900"
-                >
-                  Name
-                </label>
-                <div className="mt-2">
-                  <input
-                    id="name"
-                    name="name"
-                    type="text"
-                    required
-                    className="block w-full rounded-md border-0 py-1.5 text-gray-900 shadow-sm ring-1 ring-inset ring-gray-300 placeholder:text-gray-400 focus:ring-2 focus:ring-inset focus:ring-indigo-600 sm:text-sm sm:leading-6"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label
-                  htmlFor="lastname"
-                  className="block text-sm font-medium leading-6 text-gray-900"
-                >
-                  Lastname
-                </label>
-                <div className="mt-2">
-                  <input
-                    id="lastname"
-                    name="lastname"
-                    type="text"
-                    required
-                    className="block w-full rounded-md border-0 py-1.5 text-gray-900 shadow-sm ring-1 ring-inset ring-gray-300 placeholder:text-gray-400 focus:ring-2 focus:ring-inset focus:ring-indigo-600 sm:text-sm sm:leading-6"
-                  />
-                </div>
-              </div>
-
+            <form className="space-y-6" onSubmit={handleSubmit} noValidate>
               <div>
                 <label
                   htmlFor="email"
@@ -155,6 +127,8 @@ const RegisterPage = () => {
                     type="email"
                     autoComplete="email"
                     required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
                     className="block w-full rounded-md border-0 py-1.5 text-gray-900 shadow-sm ring-1 ring-inset ring-gray-300 placeholder:text-gray-400 focus:ring-2 focus:ring-inset focus:ring-indigo-600 sm:text-sm sm:leading-6"
                   />
                 </div>
@@ -172,8 +146,10 @@ const RegisterPage = () => {
                     id="password"
                     name="password"
                     type="password"
-                    autoComplete="current-password"
+                    autoComplete="new-password"
                     required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
                     className="block w-full rounded-md border-0 py-1.5 text-gray-900 shadow-sm ring-1 ring-inset ring-gray-300 placeholder:text-gray-400 focus:ring-2 focus:ring-inset focus:ring-indigo-600 sm:text-sm sm:leading-6"
                   />
                 </div>
@@ -191,8 +167,10 @@ const RegisterPage = () => {
                     id="confirmpassword"
                     name="confirmpassword"
                     type="password"
-                    autoComplete="current-password"
+                    autoComplete="new-password"
                     required
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
                     className="block w-full rounded-md border-0 py-1.5 text-gray-900 shadow-sm ring-1 ring-inset ring-gray-300 placeholder:text-gray-400 focus:ring-2 focus:ring-inset focus:ring-indigo-600 sm:text-sm sm:leading-6"
                   />
                 </div>
@@ -218,18 +196,29 @@ const RegisterPage = () => {
               <div>
                 <CustomButton
                   buttonType="submit"
-                  text="Sign up"
+                  text={isSubmitting ? "Signing up..." : "Sign up"}
                   paddingX={3}
                   paddingY={1.5}
                   customWidth="full"
                   textSize="sm"
+                  disabled={isSubmitting}
                 />
 
-                <p className="text-red-600 text-center text-[16px] my-4">
+                <p className="text-red-600 text-center text-[16px] my-4" aria-live="polite">
                   {error && error}
                 </p>
               </div>
             </form>
+
+            <p className="mt-6 text-center text-sm leading-6 text-gray-500">
+              Already have an account?{" "}
+              <Link
+                href="/login"
+                className="font-semibold text-black hover:text-black"
+              >
+                Sign in
+              </Link>
+            </p>
           </div>
         </div>
       </div>

@@ -1,11 +1,44 @@
 import NextAuth, { NextAuthOptions } from "next-auth";
-import { Account, User as AuthUser } from "next-auth";
-import GithubProvider from "next-auth/providers/github";
+import type { JWT } from "next-auth/jwt";
 import CredentialsProvider from "next-auth/providers/credentials";
-import GoogleProvider from "next-auth/providers/google";
 import bcrypt from "bcryptjs";
 import prisma from "@/utils/db";
 import { nanoid } from "nanoid";
+import { loginSchema } from "@/utils/schema";
+import { commonValidations } from "@/utils/validation";
+
+const getHeaderValue = (headers: unknown, name: string): string | undefined => {
+  if (!headers || typeof headers !== "object") {
+    return undefined;
+  }
+
+  if (typeof (headers as { get?: unknown }).get === "function") {
+    const value = (headers as { get: (key: string) => unknown }).get(name);
+    return typeof value === "string" ? value : undefined;
+  }
+
+  const record = headers as Record<string, unknown>;
+  const value = record[name] ?? record[name.toLowerCase()] ?? record[name.toUpperCase()];
+
+  if (Array.isArray(value)) {
+    return typeof value[0] === "string" ? value[0] : undefined;
+  }
+
+  return typeof value === "string" ? value : undefined;
+};
+
+const getClientIp = (headers: unknown): string => {
+  const forwardedFor = getHeaderValue(headers, "x-forwarded-for");
+  if (forwardedFor) {
+    const firstForwarded = forwardedFor.split(",")[0]?.trim().toLowerCase();
+    if (firstForwarded) {
+      return firstForwarded;
+    }
+  }
+
+  const realIp = getHeaderValue(headers, "x-real-ip")?.trim().toLowerCase();
+  return realIp || "unknown";
+};
 
 export const authOptions: NextAuthOptions = {
   // Configure one or more authentication providers
@@ -17,28 +50,41 @@ export const authOptions: NextAuthOptions = {
         email: { label: "Email", type: "text" },
         password: { label: "Password", type: "password" },
       },
-      async authorize(credentials: any) {
+      async authorize(credentials: any, req: any) {
+        const validationResult = loginSchema.safeParse(credentials);
+        if (!validationResult.success) {
+          return null;
+        }
+
+        const { email, password } = validationResult.data;
+        const clientIP = getClientIp(req?.headers);
+
+        if (!commonValidations.checkRateLimit(`login:${clientIP}:${email}`, 10, 15 * 60 * 1000)) {
+          return null;
+        }
+
         try {
           const user = await prisma.user.findFirst({
             where: {
-              email: credentials.email,
+              email,
             },
           });
-          if (user) {
-            const isPasswordCorrect = await bcrypt.compare(
-              credentials.password,
-              user.password!
-            );
-            if (isPasswordCorrect) {
-              return {
-                id: user.id,
-                email: user.email,
-                role: user.role,
-              };
-            }
+
+          if (!user || !user.password) {
+            return null;
           }
-        } catch (err: any) {
-          throw new Error(err);
+
+          const isPasswordCorrect = await bcrypt.compare(password, user.password);
+          if (isPasswordCorrect) {
+            return {
+              id: user.id,
+              email: user.email,
+              role: user.role ?? "user",
+            };
+          }
+        } catch (error) {
+          console.error("Error authorizing credentials user:", error);
+          return null;
         }
         return null;
       },
@@ -54,7 +100,7 @@ export const authOptions: NextAuthOptions = {
     // }),
   ],
   callbacks: {
-    async signIn({ user, account }: { user: AuthUser; account: Account }) {
+    async signIn({ user, account }) {
       if (account?.provider === "credentials") {
         return true;
       }
@@ -104,7 +150,7 @@ export const authOptions: NextAuthOptions = {
       
       if (tokenAge > maxAge) {
         // Token expired, return empty object to force re-authentication
-        return {};
+        return {} as JWT;
       }
       
       return token;
