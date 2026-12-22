@@ -10,6 +10,10 @@ interface Product {
   categoryId: string;
   category: {name: string}?;
   inStock: number;
+  variant?: string;
+  attributes?: Record<string, string>;
+  color?: string;
+  size?: string;
 }
 
 interface Merchant {

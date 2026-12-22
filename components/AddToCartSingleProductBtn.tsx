@@ -12,7 +12,10 @@
 
 
 import React from "react";
-import { useProductStore } from "@/app/_zustand/store";
+import {
+  buildCartItemMetadata,
+  useProductStore,
+} from "@/app/_zustand/store";
 import toast from "react-hot-toast";
 
 
@@ -21,12 +24,35 @@ const AddToCartSingleProductBtn = ({ product, quantityCount } : SingleProductBtn
   const { addToCart, calculateTotals } = useProductStore();
 
   const handleAddToCart = () => {
+    const requestedQuantity = Math.max(1, Math.floor(quantityCount || 1));
+    const stockLimit =
+      typeof product?.inStock === "number" && Number.isFinite(product.inStock)
+        ? Math.max(0, Math.floor(product.inStock))
+        : undefined;
+
+    if (stockLimit !== undefined && stockLimit < 1) {
+      toast.error("This product is out of stock");
+      return;
+    }
+
+    const quantityToAdd =
+      stockLimit !== undefined
+        ? Math.min(requestedQuantity, stockLimit)
+        : requestedQuantity;
+
+    if (stockLimit !== undefined && requestedQuantity > stockLimit) {
+      toast(
+        `Only ${stockLimit} left in stock. Quantity adjusted to ${stockLimit}.`
+      );
+    }
+
     addToCart({
       id: product?.id.toString(),
       title: product?.title,
       price: product?.price,
       image: product?.mainImage,
-      amount: quantityCount
+      amount: quantityToAdd,
+      ...buildCartItemMetadata(product),
     });
     calculateTotals();
     toast.success("Product added to the cart");
