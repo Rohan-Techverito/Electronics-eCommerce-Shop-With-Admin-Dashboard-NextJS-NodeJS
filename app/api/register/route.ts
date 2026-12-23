@@ -1,4 +1,4 @@
-import prisma from "@/utils/db";
+import { getPrisma } from "@/utils/db";
 import bcrypt from "bcryptjs";
 import { nanoid } from "nanoid";
 import { NextResponse } from "next/server";
@@ -27,6 +27,8 @@ export const POST = async (request: Request) => {
     }
 
     const { email, password } = validationResult.data;
+
+    const prisma = getPrisma();
 
     const existingUser = await prisma.user.findFirst({ 
       where: { email } 

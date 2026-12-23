@@ -3,7 +3,7 @@ import { Account, User as AuthUser } from "next-auth";
 import { JWT } from "next-auth/jwt";
 import CredentialsProvider from "next-auth/providers/credentials";
 import bcrypt from "bcryptjs";
-import prisma from "@/utils/db";
+import { getPrisma } from "@/utils/db";
 import { nanoid } from "nanoid";
 
 export const authOptions: NextAuthOptions = {
@@ -18,6 +18,7 @@ export const authOptions: NextAuthOptions = {
       },
       async authorize(credentials: any) {
         try {
+          const prisma = getPrisma();
           const user = await prisma.user.findFirst({
             where: {
               email: credentials.email,
@@ -61,6 +62,7 @@ export const authOptions: NextAuthOptions = {
       // Handle OAuth providers
       if (account?.provider === "github" || account?.provider === "google") {
         try {
+          const prisma = getPrisma();
           // Check if user exists in database
           const existingUser = await prisma.user.findFirst({
             where: {
