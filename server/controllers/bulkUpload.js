@@ -10,7 +10,6 @@ const {
   applyItemUpdates,
 } = require("../services/bulkUploadService");
 
-// POST /api/bulk-upload
 const uploadCsvAndCreateBatch = asyncHandler(async (req, res) => {
   console.log("📦 Bulk upload request received");
   console.log("Files:", req.files);
@@ -83,13 +82,11 @@ const uploadCsvAndCreateBatch = asyncHandler(async (req, res) => {
   });
 });
 
-// GET /api/bulk-upload
 const listBatches = asyncHandler(async (req, res) => {
   const batches = await prisma.bulk_upload_batch.findMany({
     orderBy: { createdAt: "desc" },
   });
 
-  // Get details for each batch
   const batchesWithDetails = await Promise.all(
     batches.map(async (batch) => {
       const items = await prisma.bulk_upload_item.findMany({
@@ -103,7 +100,6 @@ const listBatches = asyncHandler(async (req, res) => {
         (item) => item.status === "ERROR" || item.error !== null
       ).length;
 
-      // Collect error messages
       const errors = items
         .filter((item) => item.error)
         .map((item) => item.error);
@@ -115,7 +111,7 @@ const listBatches = asyncHandler(async (req, res) => {
         successfulRecords,
         failedRecords,
         status: batch.status,
-        uploadedBy: "Admin", // You can get this from session if needed
+        uploadedBy: "Admin",
         uploadedAt: batch.createdAt,
         errors: errors.length > 0 ? errors : undefined,
       };
@@ -125,7 +121,6 @@ const listBatches = asyncHandler(async (req, res) => {
   return res.json({ batches: batchesWithDetails });
 });
 
-// GET /api/bulk-upload/:batchId
 const getBatchDetail = asyncHandler(async (req, res) => {
   const { batchId } = req.params;
   if (!batchId) throw new AppError("Batch ID is required", 400);
@@ -143,7 +138,6 @@ const getBatchDetail = asyncHandler(async (req, res) => {
   return res.json({ batch, items });
 });
 
-// PUT /api/bulk-upload/:batchId
 const updateBatchItems = asyncHandler(async (req, res) => {
   const { batchId } = req.params;
   const { items } = req.body;
@@ -160,7 +154,6 @@ const updateBatchItems = asyncHandler(async (req, res) => {
   return res.json({ updatedCount: updated.length, items: updated });
 });
 
-// DELETE /api/bulk-upload/:batchId?deleteProducts=true/false
 const deleteBatch = asyncHandler(async (req, res) => {
   const { batchId } = req.params;
   const deleteProducts = req.query.deleteProducts === "true";
@@ -171,7 +164,6 @@ const deleteBatch = asyncHandler(async (req, res) => {
     `🗑️ Deleting batch ${batchId}, deleteProducts: ${deleteProducts}`
   );
 
-  // Check if batch exists
   const batch = await prisma.bulk_upload_batch.findUnique({
     where: { id: batchId },
   });
@@ -181,7 +173,6 @@ const deleteBatch = asyncHandler(async (req, res) => {
   }
 
   if (deleteProducts) {
-    // Check if products can be deleted (not in orders)
     console.log("🔍 Checking if products can be deleted...");
     const check = await canDeleteProductsForBatch(prisma, batchId);
     console.log("Check result:", check);
@@ -197,7 +188,6 @@ const deleteBatch = asyncHandler(async (req, res) => {
       throw new AppError(errorMsg, 409);
     }
 
-    // Delete batch + items + products
     await prisma.$transaction(async (tx) => {
       const items = await tx.bulk_upload_item.findMany({
         where: { batchId, productId: { not: null } },
@@ -208,20 +198,17 @@ const deleteBatch = asyncHandler(async (req, res) => {
       console.log(`🗑️ Deleting ${productIds.length} products`);
 
       if (productIds.length > 0) {
-        // Delete products
         const deletedProducts = await tx.product.deleteMany({
           where: { id: { in: productIds } },
         });
         console.log(`✅ Deleted ${deletedProducts.count} products`);
       }
 
-      // Delete bulk_upload_items (cascade will handle this, but explicit is better)
       const deletedItems = await tx.bulk_upload_item.deleteMany({
         where: { batchId },
       });
       console.log(`✅ Deleted ${deletedItems.count} items`);
 
-      // Delete batch
       await tx.bulk_upload_batch.delete({
         where: { id: batchId },
       });
@@ -235,15 +222,12 @@ const deleteBatch = asyncHandler(async (req, res) => {
       deletedProducts: true,
     });
   } else {
-    // Delete batch + items only, keep products
     await prisma.$transaction(async (tx) => {
-      // Delete items
       const deletedItems = await tx.bulk_upload_item.deleteMany({
         where: { batchId },
       });
       console.log(`✅ Deleted ${deletedItems.count} items`);
 
-      // Delete batch
       await tx.bulk_upload_batch.delete({
         where: { id: batchId },
       });
